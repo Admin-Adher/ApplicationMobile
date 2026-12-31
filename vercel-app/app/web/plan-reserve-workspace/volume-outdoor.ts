@@ -1,12 +1,19 @@
+import { meetingDining } from './volume-meeting-dining';
+import { squareDining } from './volume-square-dining';
+import { staffDining } from './volume-staff-dining';
+import { pairedCushionSofas } from './volume-paired-sofas';
+import { traceKitchens, type Kitchen } from './volume-kitchen';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Interior, Point } from '../../../../lib/copilot/plan-intelligence';
 import type { WallTrace } from './volume-walls';
 import { insideRoom } from './volume-geometry';
 import { contours, diningSets } from './volume-seat-dining';
 import { rectangularSets } from './volume-seat-rect';
+import { longDining } from './volume-long-dining';
+import { diningBooths } from './volume-dining-booths';
 
 type Item={x:number;y:number;w:number;h:number;area:number};
-type Outdoor={loungers:Point[][];tables:Point[][];chairs?:Point[][];coffeeTables?:Point[][]};
+type Outdoor={pairedSofas?:Point[][];squareTables?:Point[][];kitchens?:Kitchen[];loungers:Point[][];tables:Point[][];chairs?:Point[][];coffeeTables?:Point[][];boothSofas?:Point[][];boothFronts?:WallTrace[]};
 
 // Measure adjacent symbols only on an identified terrace. A nested U frame
 // around a clear cushion and a separate circular table must agree in scale,
@@ -258,15 +265,38 @@ export function traceOutdoor(sheet:SheetPixels,interiors:Interior[]=[],
       }
     }
   }
-  if(!out.tables.length&&!out.loungers.length){
+  if(footprints.length){
     const points=footprints.flat(),xs=points.map(p=>p.x*w/100),ys=points.map(p=>p.y*h/100);
     const left=Math.max(0,Math.floor(Math.min(...xs))),top=Math.max(0,Math.floor(Math.min(...ys)));
     const right=Math.min(w,Math.ceil(Math.max(...xs))),bottom=Math.min(h,Math.ceil(Math.max(...ys)));
     const bounds={left,top,right,bottom},shapes=contours(bounds,ink);
+    const kitchens=traceKitchens(sheet,bounds,shapes,onSlab);
+    if(kitchens.length)out.kitchens=kitchens;
+    if(out.tables.length||out.loungers.length)return out;
+    const paired=pairedCushionSofas(bounds,ink,point,onSlab,shapes);
+    if(paired.length)out.pairedSofas=paired;
     const dining=diningSets(bounds,ink,point,onSlab,shapes);
-    if(dining.tables.length)return {...out,...dining};
-    const rectangular=rectangularSets(bounds,ink,point,onSlab,shapes);
-    if(rectangular.tables.length)return {...out,...rectangular};
+    const regular=dining.tables.length?dining:rectangularSets(bounds,ink,point,onSlab,shapes);
+    const shared=longDining(ink,point,onSlab,shapes);
+    const booths=diningBooths(bounds,ink,point,onSlab,shapes);
+    const meeting=meetingDining(ink,point,onSlab,shapes);
+    const square=squareDining(ink,point,onSlab,shapes);
+    const staff=staffDining(ink,point,onSlab,shapes);
+    // Keep each independently supported group intact. A round table can
+    // also have been detected by the stand-alone table pass.
+    for(const group of [regular,shared,booths,square,staff,meeting]){
+      if(!group.tables.length||out.tables.length+group.tables.length>80||
+        (out.chairs?.length??0)+group.chairs.length>160)continue;
+      if(group.tables.some(q=>out.tables.some(r=>insideRoom({
+        x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2},r))))continue;
+      out.tables.push(...group.tables);
+      (out.chairs??=[]).push(...group.chairs);
+      if(group===square||group===meeting)(out.squareTables??=[]).push(...group.tables);
+      if(group===booths){
+        out.boothSofas=booths.sofas;
+        out.boothFronts=booths.boothFronts;
+      }
+    }
   }
   return out;
 }

@@ -18,3 +18,6 @@ export { completeReturns } from './volume-bays';
 export { refinePerimeters } from './volume-perimeter';
 export { auditVolume } from './volume-audit';
 export { reviewIdentity, readReview, observe } from './volume-learning';
+export { withoutBoothFronts } from './volume-dining-booths';
+export { repairBoothSlab } from './volume-booth-slab';
+export { recoverKitchenFloor } from './volume-kitchen';

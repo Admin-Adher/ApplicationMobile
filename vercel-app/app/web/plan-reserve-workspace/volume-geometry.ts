@@ -1,3 +1,4 @@
+import type { Kitchen } from './volume-kitchen';
 import { sofaGroups } from './volume-sofa-groups';
 import type {FloorElevation} from './volume-elevation';
 import {defaultCeiling,heightUnits,metersAtScale,parseCeilingMeters,type VerticalMeasures} from './volume-heights';
@@ -61,6 +62,8 @@ export type VolumeLevel = VerticalMeasures & {
   sofas?:Point[][]; armchairs?:Point[][]; lowTables?:Point[][]; sideTables?:Point[][]; rugs?:Point[][];
   decks?: Point[][];
   walkways?: Point[][];
+  squareTables?:Point[][];
+  kitchens?: Kitchen[];
   chairs?: Point[][];
   slattedSeating?:boolean;
   coffeeTables?: Point[][];
@@ -106,6 +109,8 @@ type Floor = {
   decks:Point[][];
   walkways?:Point[][];
   slattedSeating?:boolean;
+  squareTables:Point[][];
+  kitchens:Kitchen[]; islands:Point[][];
   chairs:Point[][];
   coffeeTables:Point[][];
   loungers:Point[][];
@@ -312,7 +317,14 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     bathTaps.push(tap&&tap.u>=-.25&&tap.u<=1.25&&tap.v>=-.25&&tap.v<=1.25?tap:undefined);
   }
   const sofas=outdoor(level.sofas),armchairs=outdoor(level.armchairs),lowTables=outdoor(level.lowTables),sideTables=outdoor(level.sideTables),rugs=outdoor(level.rugs);
-  const chairs=outdoor(level.chairs,120),coffeeTables=outdoor(level.coffeeTables);
+  const kitchens:Kitchen[]=[];
+  for(const item of (level.kitchens??[]).slice(0,24)){
+    const [top]=outdoor([item.top]),[sink]=outdoor([item.sink]);
+    if(!top||!sink||!sink.every(p=>insideRoom(p,top)))continue;
+    const hob=outdoor(item.hob?[item.hob]:[]).find(q=>q.every(p=>insideRoom(p,top)));
+    kitchens.push({top,sink,hob,single:item.single,seats:outdoor(item.seats,4)});
+  }
+  const chairs=outdoor(level.chairs,160),coffeeTables=outdoor(level.coffeeTables);
   const walkways=outdoor(level.walkways,16);
   const decks=outdoor(level.decks),loungers=outdoor(level.loungers),tables=outdoor(level.tables);
   // Validate footprints and their annotations together so a rejected
@@ -364,7 +376,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   const nominalHeight=heightUnits(defaultCeiling,breadth,calibrated);
   const pitch=heightUnits(level.floorToFloorMeters,breadth,calibrated);
   const displayPitch=displayHeight&&pitch&&pitch>=displayHeight?pitch:undefined;
-  return {id:level.id,...(level.elevation&&displayHeight?{elevation:level.elevation}:{}),displayHeight,nominalHeight,displayPitch,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,walkways,chairs,slattedSeating:level.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,structural,surface,markers,partial};
+  return {id:level.id,...(level.elevation&&displayHeight?{elevation:level.elevation}:{}),displayHeight,nominalHeight,displayPitch,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,walkways,squareTables:outdoor(level.squareTables),kitchens,islands:kitchens.map(k=>k.top),chairs,slattedSeating:level.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,structural,surface,markers,partial};
 }
 
 export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
@@ -384,7 +396,7 @@ export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
 export type Camera = {yaw:number; elevation:number; zoom:number; dx:number; dy:number};
 export const initialCamera:Camera={yaw:-18,elevation:37,zoom:1,dx:0,dy:0};
 
-export type Inspection={id:string; kind:'doors'|'passages'|'halls'|'sideAccess'|'suiteAccess'|'slidingAccess'|'baths'|'basins'|'toilets'|'bidets'|'sofas'|'armchairs'|'serviceSinks'|'stairs'|'wardrobes'|'nightstands'|'consoles'|'bayCabinets'|'benches'|'beds'|'sideTables'|'lowTables'|'tables'|'chairs'|'loungers'|'coffeeTables'; index:number};
+export type Inspection={id:string; kind:'doors'|'passages'|'halls'|'sideAccess'|'suiteAccess'|'slidingAccess'|'baths'|'basins'|'toilets'|'bidets'|'sofas'|'armchairs'|'serviceSinks'|'stairs'|'wardrobes'|'nightstands'|'consoles'|'bayCabinets'|'benches'|'beds'|'sideTables'|'lowTables'|'tables'|'chairs'|'loungers'|'coffeeTables'|'islands'; index:number};
 function targetOf(floor:Floor,inspect:Inspection){
   if(inspect.kind==="sofas"){
     const points=sofaGroups(floor.sofas)[inspect.index]?.outline;
@@ -543,6 +555,8 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const serviceCounters=floor.serviceCounters.map(q=>q.map(project)),serviceSinks=floor.serviceSinks.map(q=>q.map(project)),
       serviceCabinets=floor.serviceCabinets.map(q=>q.map(project)),wardrobes=(floor.wardrobes??[]).map(q=>q.map(project));
     const baths=floor.baths.map(q=>q.map(project)),basins=floor.basins.map(q=>q.map(project)),toilets=floor.toilets.map(q=>q.map(project)),bidets=floor.bidets.map(q=>q.map(project));
+    const kitchens=floor.kitchens.map(k=>({single:k.single,top:k.top.map(project),sink:k.sink.map(project),
+      hob:k.hob?.map(project),seats:k.seats.map(q=>q.map(project))}));
     const chairs=floor.chairs.map(r=>r.map(project)),coffeeTables=floor.coffeeTables.map(r=>r.map(project));
     const walkways=floor.walkways?.map(r=>r.map(project));
     const decks=floor.decks.map(r=>r.map(project));
@@ -565,7 +579,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
     ].map(project) : undefined;
     const reference=texture ? guides : undefined;
-    return {id:floor.id,...(floor.elevation?{elevation:floor.elevation}:{}),label:floor.label,guides,rooms,footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,walkways,chairs,slattedSeating:floor.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,markers,rise,nominalRise,stairFactor,edge,texture,reference,tilt,
+    return {id:floor.id,...(floor.elevation?{elevation:floor.elevation}:{}),label:floor.label,guides,rooms,footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,walkways,squareTables:floor.squareTables.map(q=>q.map(project)),kitchens,islands:kitchens.map(k=>k.top),chairs,slattedSeating:floor.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,markers,rise,nominalRise,stairFactor,edge,texture,reference,tilt,
       structural:floor.structural,active:floor.id===activeId};
   });
 }
