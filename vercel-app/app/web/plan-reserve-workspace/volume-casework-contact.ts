@@ -36,6 +36,7 @@ export function caseworkContact(sheet:SheetPixels,level:VolumeLevel):VolumeLevel
   const tables=(level.tables??[]).map(q=>q.map(px));
   const result={...level};
   const linings:Point[][]=[];
+  const replacements=new Map<WallTrace,WallTrace[]>();
   let changed=false;
   for(const kind of kinds){
     const group=level[kind];
@@ -117,6 +118,47 @@ export function caseworkContact(sheet:SheetPixels,level:VolumeLevel):VolumeLevel
           }
         }
         if(thick<axis.length*.5||misses>axis.length*.09||texture<axis.length*.2||light<axis.length*.64)return q;
+        // A short inner trace can steal the back of a long console.
+        // Follow the measured end boards only if BOTH connect to the
+        // remote partition and the channel between them is clear.
+        if(kind==='consoles'&&near.length===1&&outer.length===1&&bands.length===1&&
+           depth>=6&&depth<10&&run>=45&&run<=155&&near[0].t-near[0].s<run*.8&&
+           !replacements.has(near[0].line)&&walls.length+2*replacements.size<=510){
+          const remote=outer[0],inner=near[0];
+          const limit=bands[0].back(0);
+          const cut=(points:Point[])=>deskCut([...points].reverse().map(px),tables,1);
+          const room=(ps:Point[])=>ps.some(p=>X(p)>-half)&&ps.some(p=>X(p)<run+half)&&
+            ps.some(p=>Y(p)>-.05)&&ps.some(p=>Y(p)<remote.y(X(p))-.1);
+          const clear=limit>=half+1&&limit<half+3.5&&remote.s<0&&remote.t>run&&
+            inner.s>=-3&&inner.t<=run+3&&!cut(q)&&!fixed.some(l=>room([l.a,l.b]))&&
+            !occupied.some(r=>r!==q&&room(r))&&!rings.some(r=>r.some((p,n)=>room([p,r[(n+1)%r.length]])))&&
+            !walls.some(l=>l!==inner.line&&l!==remote.line&&room([l.a,l.b]));
+          if(clear){
+            const cap=(x:number,dir:number)=>{
+              for(let d=-.25;d<=2.5;d+=.25){
+                const edge=x+d*dir;
+                let dark=0;
+                for(let n=0;n<16;n++){
+                  const y=limit+(remote.y(edge)-limit-1)*(n+.5)/16;
+                  if(tone(edge,y)<110)dark++;
+                }
+                if(dark>=14)return true;
+              }
+              return false;
+            };
+            const onSlab=(p:Point)=>valid(p)&&rings.reduce((hit,r)=>hit!==insideRoom(p,r),false);
+            const next=[at(0,limit-half),at(run,limit-half),q[2],q[3]];
+            const left=at(0,limit),right=at(run,limit);
+            const start=at(0,remote.y(0)),end=at(run,remote.y(run));
+            if(cap(0,-1)&&cap(run,1)&&[...next,start,end,left,right].every(onSlab)&&
+               axis.filter(x=>tone(x,(limit+remote.y(x))*.5)>185).length>=run*.65&&
+               axis.filter(x=>Math.min(tone(x,limit-half),tone(x,limit-half+.5))<165).length>=run*.78){
+              replacements.set(inner.line,[{a:start,b:left},{a:left,b:right},{a:right,b:end}]);
+              occupied.push(next);
+              return next;
+            }
+          }
+        }
         const pieces:Point[][]=[];
         for(const {left,right,back} of bands){
           const overlaps=(ps:Point[],margin=.05,inset=0)=>ps.some(p=>X(p)>left+margin)&&ps.some(p=>X(p)<right-margin)&&
@@ -193,6 +235,7 @@ export function caseworkContact(sheet:SheetPixels,level:VolumeLevel):VolumeLevel
     });
     if(updated.some((q,i)=>q!==group[i])){result[kind]=updated;changed=true;}
   }
+  if(replacements.size)result.structuralWalls=walls.flatMap(l=>replacements.get(l)??[l]);
   if(linings.length)return {...result,caseworkLinings:linings};
   return changed?result:level;
 }
