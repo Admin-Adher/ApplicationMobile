@@ -2,7 +2,10 @@ import type {PlanFeature, Point} from '../../../../lib/copilot/plan-intelligence
 import type {VolumeLevel} from './volume-geometry';
 import {insideRoom} from './volume-geometry';
 
-const kinds=['conveyor','cart','stand','desk','press','machine','drain','sink','worktop','monitor','chair','rack'] as const;
+import {resolveServiceConflicts} from './volume-service-conflicts';
+
+const kinds=['wcBowl','washBasin','shirtPress','collarPress','formFinisher','trouserFinisher','frontUnit',
+  'diningRound','diningRect','paddedSeat','diningSquare','diningChair','deckSeat','deckChair','roundStand','bedStand','conveyor','cart','stand','desk','press','machine','drain','sink','worktop','monitor','chair','rack'] as const;
 export type FittingKind=typeof kinds[number];
 export type Fitting={kind:FittingKind;ring:Point[];room:string};
 type Room=PlanFeature&{polygon:Point[]};
@@ -44,7 +47,11 @@ function decode(raw:unknown,level:VolumeLevel):Item[]{
     if(!ring.every((b,i)=>{
       const a=ring[(i+n-1)%n],c=ring[(i+1)%n];
       const len=Math.hypot((c.x-b.x)*level.width,(c.y-b.y)*level.height)/100;
-      return len>=1&&len<=(n===6?360:190)&&(b.x===c.x||b.y===c.y)&&
+      const dx=(a.x-b.x)*level.width,dy=(a.y-b.y)*level.height;
+      const dot=dx*(c.x-b.x)*level.width+dy*(c.y-b.y)*level.height;
+      const oriented=(kind==='diningChair'||kind==='diningSquare'||kind==='diningRect'||kind==='paddedSeat'||kind==='deckChair')&&
+        Math.abs(dot)<.001*Math.hypot(dx,dy)*len*100;
+      return len>=1&&len<=(n===6?360:190)&&(oriented||b.x===c.x||b.y===c.y)&&
         turn(a,b,c)*(n===6&&i===3?-1:1)>0;
     }))continue;
     if(n===6){
@@ -68,15 +75,28 @@ function allowed(kind:FittingKind,label:string){
   const floral=/\b(FLORES|FLEURS|FLOWERS?|FLORIST)\b/.test(s);
   const office=/\b(COMPRAS|PURCHASING|ACHATS|OFFICE|BUREAU|OFICINA)\b/.test(s);
   const cold=/\b(ENFRIADO|ENFRIADOR|CONGELADOR|CHILLER|FREEZER|COLD ROOM|CHAMBRE FROIDE)\b/.test(s);
+  const pastry=/\b(PASTELERIA|PATISSERIE|PASTRY|LIMPIEZA DE VEGETALES|VEGETABLE WASH|LAVAGE DES LEGUMES)\b/.test(s);
+  const wet=pastry||/\b(CHOCOLATE|CHOCOLAT|ABASTECIMIENTO DE AGUA|WATER SUPPLY|ALIMENTATION EN EAU)\b/.test(s);
+  const prep=/\b(COMIDAS FRIAS|FRUTAS (?:& |Y )?VEGE|CARNES ROJAS|CUARTO DE BASURA|COLD PREP|MEAT PREP|WASTE ROOM|LOCAL DECHETS)\b/.test(s);
+  const bedroom=/\b(DORMITORIO|HABITACION|BEDROOM|CHAMBRE|SUITE)\b/.test(s)&&!cold;
+  const terrace=/\b(TERRAZA|TERRASSE|TERRACE|PATIO|BALCON|BALCONY)\b/.test(s);
   switch(kind){
+    case 'wcBowl':case 'washBasin':
+      return /\b(BANOS?|SERVICIOS? SANITARIOS?|WC|TOILETS?|BATHROOMS?|SALLE DE BAINS?|SANITAIRES?|LAVABOS?|INODORO|WASHROOM)\b/.test(s);
+    case 'diningRound':case 'diningRect':case 'diningSquare':case 'diningChair':
+      return /\b(COMEDOR|RESTAURANTE?|DINING|CAFETERIA|CANTINE|SALLE A MANGER)\b/.test(s);
+    case 'deckSeat':case 'deckChair':return terrace;
+    case 'roundStand':return terrace||bedroom||/\b(SALA|SEJOUR|LIVING)\b/.test(s);
+    case 'paddedSeat':case 'bedStand':return bedroom;
+    case 'frontUnit':case 'shirtPress':case 'collarPress':case 'formFinisher':case 'trouserFinisher':
     case 'cart':case 'press':case 'machine':case 'conveyor':return laundry;
     case 'stand':return laundry||storage;
     case 'desk':return laundry||office||storage;
     case 'monitor':case 'chair':return office;
-    case 'rack':return storage||cold||floral;
+    case 'rack':return storage||cold||floral||pastry;
     case 'worktop':return office||floral;
-    case 'sink':return floral;
-    case 'drain':return laundry||floral||/\b(LAVADO BASUREROS|BIN WASH|LAVAGE DES BACS)\b/.test(s);
+    case 'sink':return floral||wet;
+    case 'drain':return laundry||floral||wet||prep||/\b(LAVADO BASUREROS|BIN WASH|LAVAGE DES BACS)\b/.test(s);
   }
 }
 
@@ -95,6 +115,8 @@ export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
   if(!objects.length)return level;
   const rooms=level.rooms.filter((r):r is Room=>r.kind==='room'&&!r.axis&&!r.candidate&&!r.reference&&!r.learned&&!r.inferred&&
     typeof r.label==='string'&&!!r.polygon&&r.polygon.length>=3&&r.polygon.length<=256);
+  const resolved=resolveServiceConflicts(level,(raw as {support?:unknown}).support,objects,rooms,allowed);
+  if(resolved!==level)return fitServiceSymbols(resolved,{...raw as object,support:undefined});
   const slabs=level.footprints;
   const fixed=[level.structuralWalls,level.openings,level.passages,level.doors,level.sliders,
     level.posts,level.jambs,level.rails,level.thresholds,level.halls,level.suiteAccess,level.sideAccess,
@@ -109,7 +131,17 @@ export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
   const keep=(q:Point[])=>q.every(p=>slabs.reduce((yes,s)=>yes!==insideRoom(p,s),false))&&
       !slabs.some(s=>edges(s,(a,b)=>crosses(q,a,b)))&&!fixed.some(l=>crosses(q,l.a,l.b))&&
       !occupied.some(other=>touches(q,other));
-  for(const {kind,ring:src} of objects.sort((a,b)=>Number(a.kind==='monitor')-Number(b.kind==='monitor'))){
+  // A square bounding box would collide with the chair next to a round top.
+  function footprint(kind:FittingKind,p:Point[]){
+    if(kind!=='diningRound'&&kind!=='roundStand')return p;
+    const c=mix(p[0],p[2],.5);
+    return Array.from({length:32},(_,i)=>{
+      const a=i*Math.PI/16;
+      return {x:c.x+(p[1].x-p[0].x)*.5*Math.cos(a)+(p[3].x-p[0].x)*.5*Math.sin(a),
+              y:c.y+(p[1].y-p[0].y)*.5*Math.cos(a)+(p[3].y-p[0].y)*.5*Math.sin(a)};
+    });
+  }
+  for(const {kind,ring:src} of objects.sort((a,b)=>Number(a.kind==='monitor'||a.kind==='diningChair')-Number(b.kind==='monitor'||b.kind==='diningChair'))){
     const sample=src.length===4?mix(src[0],src[2],.5):mix(src[0],src[3],.5);
     const owners=rooms.filter(r=>insideRoom(sample,r.polygon));
     if(owners.length!==1||!allowed(kind,owners[0].label))continue;
@@ -130,11 +162,27 @@ export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
         const axis=p.x===src[j].x?'x':'y';
         ring[i][axis]=ring[j][axis]=p[axis]+Math.sign(ring[i][axis]-p[axis])*1e-6;
       }
-      if(!within(ring,owner.polygon)||rooms.some(r=>r!==owner&&touches(ring,r.polygon)))continue;
-      if(!keep(ring)){blocked=true;continue;}
-      const overlap=fittings.filter(f=>touches(ring,f.ring));
+      // Dining room segmentation can stop at a window recess. Only a
+      // chair beside an accepted table can straddle that artificial edge.
+      // Keep every floor, wall, passage and neighbouring room test.
+      if(!within(ring,owner.polygon)){
+        const seat=kind==='diningChair'&&[0,1].every(i=>
+          insideRoom(ring[i],owner.polygon)&&insideRoom(mix(ring[i],ring[3-i],.62),owner.polygon));
+        if(!seat||!fittings.some(f=>f.room===owner.label&&
+          ['diningSquare','diningRound','diningRect'].includes(f.kind)&&touches(ring,footprint(f.kind,f.ring))))continue;
+      }
+      if(rooms.some(r=>r!==owner&&touches(ring,r.polygon)))continue;
+      const shape=footprint(kind,ring);
+      if(!keep(shape)){blocked=true;continue;}
+      const overlap=fittings.filter(f=>touches(shape,footprint(f.kind,f.ring)));
       if(kind==='monitor'){
         if(overlap.length!==1||overlap[0].kind!=='worktop'||!within(ring,overlap[0].ring))continue;
+      }else if(kind==='diningChair'&&overlap.length===1&&
+        (overlap[0].kind==='diningRound'||overlap[0].kind==='diningSquare'||overlap[0].kind==='diningRect')){
+        // Only the front of a seat can be tucked beneath its table.
+        const top=footprint(overlap[0].kind,overlap[0].ring);
+        const mid=[mix(ring[0],ring[3],.5),mix(ring[1],ring[2],.5),ring[2],ring[3]];
+        if(touches(mid,top))continue;
       }else if(overlap.length)continue;
       blocked=false;
       fittings.push({kind,ring,room:owner.label.slice(0,100)});
@@ -145,7 +193,7 @@ export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
   if(!fittings.length)return pending.length?{...level,pendingFittings:pending}:level;
   // A geometric fragment is not a second appliance. Retain all unaffected
   // service objects, including ones in the empty corner of the conveyor.
-  const retain=(p:Point[])=>!fittings.some(f=>touches(p,f.ring));
+  const retain=(p:Point[])=>!fittings.some(f=>touches(p,footprint(f.kind,f.ring)));
   const equipment=level.equipment?.filter(retain),racks=level.racks?.filter(retain);
   const updated={...level,fittings,pendingFittings:pending,equipment,racks};
   const dividers=(raw as {dividers?:unknown}).dividers;

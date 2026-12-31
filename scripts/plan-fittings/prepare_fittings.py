@@ -9,6 +9,10 @@ from pathlib import Path
 import fitz
 import detect_laundry
 import detect_nearby
+import detect_dining
+import detect_suite
+import detect_wetroom
+from detect_support import support
 from detect_dividers import find_dividers
 
 
@@ -19,7 +23,7 @@ def prepare(page):
         raise ValueError('unsupported page')
     symbols = []
     used = set()
-    for detector in (detect_laundry, detect_nearby):
+    for detector in (detect_laundry, detect_nearby, detect_dining, detect_suite, detect_wetroom):
         for obj in detector.detect(page):
             pts = obj['ring']
             if any(not (0 <= x <= width and 0 <= y <= height) for x, y in pts):
@@ -33,6 +37,8 @@ def prepare(page):
             if len(symbols) > 320:
                 raise ValueError('symbol limit')
     packet = {'version': 1, 'width': width, 'height': height, 'items': symbols}
+    if any(kind == 'rack' for kind, _ in symbols):
+        packet['support'] = support(page)
     dividers = find_dividers(page)
     if dividers:
         packet['dividers'] = dividers

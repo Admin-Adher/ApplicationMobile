@@ -64,7 +64,17 @@ describe('Service equipment cutaway',()=>{
     expect(screen(.5,.36,1.2)).toBe(255);
     expect(screen(.5,.36,.70)).toBe(0);
   });
-  for(const kind of ['stand','press','machine','sink','rack','chair'] as const){
+  it('distinguishes a circular top from the dining table envelope',()=>{
+    for(const angle of [0,.5,1.3,2.4]){
+      const table=sample('diningRound',angle);
+      expect(table.read(.5,.36)).toBe(255);
+      expect(table.read(.03,.03)).toBe(0);
+      expect(sample('diningSquare',angle).read(.03,.03)).toBe(255);
+    }
+  });
+  for(const kind of ['wcBowl','washBasin','stand','press','machine','sink','rack','chair','shirtPress','collarPress','formFinisher',
+      'trouserFinisher','frontUnit','diningRound','diningRect','diningSquare','diningChair','deckSeat','deckChair',
+      'paddedSeat','roundStand','bedStand'] as const){
     it('draws the '+kind+' during and after orbit',()=>{
       for(const detail of [false,true])expect(sample(kind,.68,detail,.9).pixels.includes(255)).toBe(true);
     });

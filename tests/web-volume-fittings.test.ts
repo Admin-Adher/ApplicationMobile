@@ -14,6 +14,36 @@ const packet=(...items:unknown[])=>({version:1,width:1000,height:1000,items});
 const cart=['cart',box(10,10)];
 const bend=['conveyor',[[10,10],[40,10],[40,14],[14,14],[14,30],[10,30]]];
 describe('Context and footprint checks for optional service drawings',()=>{
+  it('does not use a room name to invent a machine or place one next door',()=>{
+    for(const kind of ['frontUnit','shirtPress','collarPress','formFinisher','trouserFinisher']){
+      const v=packet([kind,box(20,25)]);
+      expect(fitServiceSymbols(sheet('Uniforms'),v).fittings?.[0].kind).toBe(kind);
+      expect(fitServiceSymbols(sheet('Office'),v).fittings).toBeUndefined();
+      expect(fitServiceSymbols({...sheet(),purpose:'ceiling'},v).fittings).toBeUndefined();
+    }
+  });
+  it('admits only a shallow overlap between a seat and its table',()=>{
+    const top=['diningSquare',box(20,20,7,7)];
+    const chair=(y:number)=>['diningChair',box(21,y,4,4)];
+    const l=sheet('Dining');
+    expect(fitServiceSymbols(l,packet(chair(26),top)).fittings).toHaveLength(2);
+    expect(fitServiceSymbols(l,packet(chair(24),top)).fittings).toHaveLength(1);
+    expect(fitServiceSymbols(l,packet(['diningSquare',[[40,50],[50,40],[60,50],[50,60]]])).fittings).toHaveLength(1);
+    expect(fitServiceSymbols(l,packet(['diningSquare',[[40,50],[50,40],[60,50],[52,60]]])).fittings).toBeUndefined();
+  });
+  it('keeps printed sanitary fixtures in wet rooms and suppresses duplicates',()=>{
+    const l=sheet('Baño accesible');
+    const v=packet(['wcBowl',box(16,25)],['washBasin',box(61,62)]);
+    expect(fitServiceSymbols(l,v).fittings).toHaveLength(2);
+    expect(fitServiceSymbols({...l,toilets:[polygon(box(16,25))]},v).fittings).toHaveLength(1);
+    expect(fitServiceSymbols(sheet('Lobby'),v).fittings).toBeUndefined();
+  });
+  it('tests a terrace and a bedroom independently',()=>{
+    const v=packet(['bedStand',box(14,15)],['deckSeat',box(30,40)],['roundStand',box(10,30)]);
+    expect(fitServiceSymbols(sheet('Dormitorio'),v).fittings?.map(x=>x.kind)).toEqual(['bedStand','roundStand']);
+    expect(fitServiceSymbols(sheet('Terraza'),v).fittings?.map(x=>x.kind)).toEqual(['deckSeat','roundStand']);
+    expect(fitServiceSymbols(sheet('Chambre froide'),v).fittings).toBeUndefined();
+  });
   it('requires both a real symbol and an unambiguous printed room',()=>{
     const l=sheet();
     expect(fitServiceSymbols(l,packet())).toBe(l);

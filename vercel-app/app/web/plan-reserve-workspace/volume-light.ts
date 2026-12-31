@@ -237,8 +237,8 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   function prism(ring:Point[],from:number,to:number,body:RGB,lid:RGB){
     const lift=(p:Point,f:number)=>({x:p.x,y:p.y-f*rise,z:f*rise});
     const top=ring.map(p=>lift(p,to));
-    for(let i=0;i<4;i++){
-      const n=(i+1)%4, p=ring[i],q=ring[n];
+    for(let i=0;i<ring.length;i++){
+      const n=(i+1)%ring.length, p=ring[i],q=ring[n];
       if(q.x>=p.x)continue;
       const nx=(q.y-p.y)/sine,ny=p.x-q.x;
       // Cool light from the upper left and a diffuse bounce off the slab.
@@ -927,7 +927,13 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  const fitting=fittingRenderer({width,height,rise,sine,unit,blue,detail,panel,strip,quadAt,subQuad,serviceModule});
+  const furniture=fittingRenderer({width,height,rise,sine,unit,blue,detail,panel,strip,quadAt,subQuad,serviceModule});
+  const fitting=(kind:Parameters<typeof furniture>[0],q:Point[])=>{
+    if((kind==='wcBowl'||kind==='washBasin')&&q.length===4&&q.every(p=>Number.isFinite(p.x+p.y))){
+      return fixture(q,kind==='wcBowl'?'toilets':'basins');
+    }
+    return furniture(kind,q);
+  };
   return {platform,strip,serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
