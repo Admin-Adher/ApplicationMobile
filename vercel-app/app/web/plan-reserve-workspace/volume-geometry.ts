@@ -318,7 +318,8 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   });
   const fittings=structural&&footprints.length?(level.fittings??[]).slice(0,320)
     .filter(f=>f.ring.length===(f.kind==='conveyor'?6:4)&&f.ring.every(onSheet))
-    .map(f=>({...f,ring:f.ring.map(world)}))
+    .map(f=>({...f,ring:f.ring.map(world),...(f.kind==='shower'&&f.showerFloor?.length===4&&
+      f.showerFloor.every(onSheet)?{showerFloor:f.showerFloor.map(world)}:{})}))
     .filter(f=>f.ring.every(p=>footprints.reduce((hit,r)=>hit!==insideRoom(p,r),false))):[];
   const equipment=outdoor(level.equipment),racks=outdoor(level.racks),recycling=outdoor(level.recycling,12);
   const serviceCounters=outdoor(level.serviceCounters),serviceSinks=outdoor(level.serviceSinks),serviceCabinets=outdoor(level.serviceCabinets);
@@ -588,7 +589,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const beds=floor.beds.map(r=>r.map(project));
     const sofas=floor.sofas.map(q=>q.map(project)),armchairs=floor.armchairs.map(q=>q.map(project)),lowTables=floor.lowTables.map(q=>q.map(project)),sideTables=floor.sideTables.map(q=>q.map(project)),rugs=floor.rugs.map(q=>q.map(project));
     const recycling=(floor.recycling??[]).map(q=>q.map(project));
-    const fittings=(floor.fittings??[]).map(f=>({...f,ring:f.ring.map(project)}));
+    const fittings=(floor.fittings??[]).map(f=>({...f,ring:f.ring.map(project),...(f.showerFloor?{showerFloor:f.showerFloor.map(project)}:{})}));
     const equipment=(floor.equipment??[]).map(q=>q.map(project)),racks=(floor.racks??[]).map(q=>q.map(project));
     const serviceCounters=floor.serviceCounters.map(q=>q.map(project)),serviceSinks=floor.serviceSinks.map(q=>q.map(project)),
       serviceCabinets=floor.serviceCabinets.map(q=>q.map(project)),wardrobes=(floor.wardrobes??[]).map(q=>q.map(project));

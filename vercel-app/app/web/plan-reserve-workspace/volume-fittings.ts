@@ -2,13 +2,15 @@ import type {PlanFeature, Point} from '../../../../lib/copilot/plan-intelligence
 import type {VolumeLevel} from './volume-geometry';
 import {insideRoom} from './volume-geometry';
 
+import {closetBanks} from './volume-closet-banks';
+import {wetAccess} from './volume-wet-access';
 import {wetStructure} from './volume-wet-structure';
 import {resolveServiceConflicts} from './volume-service-conflicts';
 
-const kinds=['bathTub','vanitySingle','vanityDouble','vanityRight','shower','bidetBowl','wcBowl','washBasin','shirtPress','collarPress','formFinisher','trouserFinisher','frontUnit',
+const kinds=['closetBay','bathTub','vanitySingle','vanityDouble','vanityRight','shower','bidetBowl','wcBowl','washBasin','shirtPress','collarPress','formFinisher','trouserFinisher','frontUnit',
   'diningRound','diningRect','paddedSeat','diningSquare','diningChair','deckSeat','deckChair','roundStand','bedStand','conveyor','cart','stand','desk','press','machine','drain','sink','worktop','monitor','chair','rack'] as const;
 export type FittingKind=typeof kinds[number];
-export type Fitting={kind:FittingKind;ring:Point[];room:string};
+export type Fitting={kind:FittingKind;ring:Point[];room:string;showerFloor?:Point[];showerBacking?:[number,number]};
 type Room=PlanFeature&{polygon:Point[]};
 type Item=Omit<Fitting,'room'>;
 const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -85,6 +87,7 @@ function allowed(kind:FittingKind,label:string){
   const toilet=/\b(INODORO|WC|TOILETS?|SERVICIOS? SANITARIOS?|SANITAIRES?|LAVABOS?|TOCADOR)\b/.test(s);
   const shower=/\b(DUCHAS?|DOUCHES?|SHOWERS?)\b/.test(s);
   switch(kind){
+    case 'closetBay':return false; // Only an entire verified bank may be fitted.
     case 'shower':return !terrace&&shower&&!toilet;
     case 'bathTub':case 'vanityDouble':case 'vanitySingle':
       return !terrace&&bathroom&&!toilet&&!shower;
@@ -155,14 +158,18 @@ export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
   const barriers=[level.openings,level.passages,level.doors,level.sliders,
     level.posts,level.jambs,level.rails,level.thresholds,level.halls,level.suiteAccess,level.sideAccess,
     level.slidingAccess,level.panelTracks,level.swingPairs].flatMap(a=>a??[]);
-  const fixed=[...level.structuralWalls,...barriers];
   const occupied=[level.beds,level.chairs,level.tables,level.loungers,level.coffeeTables,level.sofas,
     level.armchairs,level.lowTables,level.sideTables,level.rugs,level.baths,level.basins,level.toilets,
     level.bidets,level.serviceSinks,level.serviceCounters,level.serviceCabinets,level.insetCounters,
     level.bathSurrounds,level.caseworkLinings,level.headboardBackings,level.wardrobes,level.nightstands,
     level.consoles,level.bayCabinets,level.benches,level.stairs,level.decks,level.recycling,
     level.kitchens?.map(k=>k.top)].flatMap(a=>a??[]);
-  const fittings:Fitting[]=[],pending:{room:string;kind:FittingKind}[]=[];
+  const banks=objects.filter(o=>o.kind==='closetBay').map(o=>o.ring);
+  const proof=raw as {closetFrames?:unknown;wetAccess?:unknown};
+  const {walls:structure,fittings,pending}=banks.length?
+    closetBanks(level,banks,proof.closetFrames,barriers,occupied,crosses,touches):
+    {walls:level.structuralWalls,fittings:[] as Fitting[],pending:[] as {room:string;kind:FittingKind}[]};
+  const fixed=[...structure,...barriers];
   const keep=(q:Point[],floor:Point[][])=>q.every(p=>floor.reduce((yes,s)=>yes!==insideRoom(p,s),false))&&
       !floor.some(s=>edges(s,(a,b)=>crosses(q,a,b)))&&!fixed.some(l=>crosses(q,l.a,l.b))&&
       !occupied.some(other=>touches(q,other));
@@ -244,7 +251,56 @@ export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
   // service objects, including ones in the empty corner of the conveyor.
   const retain=(p:Point[])=>!fittings.some(f=>touches(p,footprint(f.kind,f.ring)));
   const equipment=level.equipment?.filter(retain),racks=level.racks?.filter(retain);
-  const updated=wetStructure({...level,footprints:slabs,fittings,pendingFittings:pending,equipment,racks},raw,barriers,occupied,crosses,touches);
+  const aligned=wetStructure({...level,structuralWalls:structure,footprints:slabs,fittings,
+    pendingFittings:pending,equipment,racks},raw,barriers,occupied,crosses,touches);
+  const updated=proof.wetAccess?wetAccess(aligned,proof.wetAccess,occupied,crosses,touches):aligned;
+  // A floor finish is possible only inside a single measured shower.
+  // Never create a slab, threshold or partition from a shower symbol.
+  for(const f of fittings){
+    if(f.kind!=='shower')continue;
+    const matches=rooms.filter(r=>r.label===f.room&&r.polygon.length===4&&
+      f.ring.every(p=>insideRoom(p,r.polygon))&&!edges(r.polygon,(a,b)=>a.x!==b.x&&a.y!==b.y));
+    if(matches.length!==1)continue;
+    const r=matches[0],q=inset(r.polygon,level.width,level.height,.2);
+    // A long wall may run just inside a segmented room edge. Trim the
+    // finish to its inside face, never move the wall or the plumbing.
+    for(const w of updated.structuralWalls??[]){
+      if(!crosses(q,w.a,w.b))continue;
+      const x=w.a.x===w.b.x;
+      if(!x&&w.a.y!==w.b.y)continue;
+      const dir=x?'x':'y',along=x?'y':'x',axis=w.a[dir];
+      if(Math.min(w.a[along],w.b[along])>Math.min(...q.map(p=>p[along]))||
+         Math.max(w.a[along],w.b[along])<Math.max(...q.map(p=>p[along])))continue;
+      const min=Math.min(...q.map(p=>p[dir])),max=Math.max(...q.map(p=>p[dir]));
+      const gap=.2*100/(x?level.width:level.height);
+      if(axis-min<.09*(max-min)&&f.ring.every(p=>p[dir]>axis+gap)){
+        for(const p of q)if(p[dir]<axis)p[dir]=axis+gap;
+      }else if(max-axis<.09*(max-min)&&f.ring.every(p=>p[dir]<axis-gap)){
+        for(const p of q)if(p[dir]>axis)p[dir]=axis-gap;
+      }
+    }
+    const ratio=Math.abs(area(q)/area(f.ring));
+    if(!(ratio>1.08&&ratio<6)||!q.every(p=>slabs.reduce((yes,s)=>yes!==insideRoom(p,s),false))||
+       slabs.some(s=>edges(s,(a,b)=>crosses(q,a,b)))||
+       [...updated.structuralWalls??[],...barriers].some(w=>crosses(q,w.a,w.b))||
+       rooms.some(o=>o!==r&&touches(q,o.polygon))||occupied.some(o=>touches(q,o))||
+       fittings.some(o=>o!==f&&touches(q,o.ring)))continue;
+    f.showerFloor=q;
+    // The lining may extend sideways only along a continuous measured
+    // wall. Stop at each end of that segment, including door jambs.
+    const [a,b,,d]=f.ring;
+    const run=a.x===b.x?'y':'x',normal=run==='y'?'x':'y';
+    const u=(p:Point)=>(p[run]-a[run])/(b[run]-a[run]);
+    const v=(p:Point)=>(a[normal]-p[normal])/(d[normal]-a[normal]);
+    const extent=q.map(u);
+    const backs=(updated.structuralWalls??[]).filter(w=>Math.abs(w.a[normal]-w.b[normal])<1e-6&&
+      v(w.a)>=0&&v(w.a)<.31&&Math.min(u(w.a),u(w.b))<.06&&Math.max(u(w.a),u(w.b))>.94).sort((a,b)=>v(a.a)-v(b.a));
+    if(backs.length&&(!backs[1]||v(backs[1].a)-v(backs[0].a)>.08)){
+      const run=backs[0],lo=Math.max(Math.min(...extent),Math.min(u(run.a),u(run.b))),
+        hi=Math.min(Math.max(...extent),Math.max(u(run.a),u(run.b)));
+      if(lo<=.02&&hi>=.98&&hi-lo<6)f.showerBacking=[lo,hi];
+    }
+  }
   const dividers=(raw as {dividers?:unknown}).dividers;
   if(!Array.isArray(dividers)||dividers.length>24)return updated;
   // A capped, paired black stroke is evidence of a partition only when

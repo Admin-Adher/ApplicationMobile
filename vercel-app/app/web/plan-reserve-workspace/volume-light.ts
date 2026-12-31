@@ -6,6 +6,7 @@ import { wallEnds, wallGauge } from './volume-jamb-ends';
 export { wallGauge } from './volume-jamb-ends';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { insideRoom, type ProjectedFloor } from './volume-geometry';
+import { showerRenderer } from './volume-shower-mesh';
 import { fittingAtWall, fittingContacts, fittingRenderer } from './volume-service-mesh';
 
 type Face=Point & {z:number};
@@ -537,7 +538,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   // The first edge faces the aisle. Keep the recessed base, illustrative
   // door leaves and hardware inside the measured footprint, even for a
   // tapered bay or a mirrored return. Only the plan outline is measured.
-  function wardrobe(points:Point[],kind:'wardrobes'|'nightstands'|'consoles'|'bayCabinets'|'benches'='wardrobes',tables:Point[][]=[]){
+  function wardrobe(points:Point[],kind:'wardrobes'|'nightstands'|'consoles'|'bayCabinets'|'benches'='wardrobes',tables:Point[][]=[],single=false){
     if(points.length!==4||!points.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y))||
        points.every(p=>p.x<0)||points.every(p=>p.x>width)||
        points.every(p=>p.y<0)||points.every(p=>p.y>height+rise))return;
@@ -545,7 +546,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const span=(p:Point,q:Point)=>Math.hypot(p.x-q.x,(p.y-q.y)/sine);
     const run=span(a,b),depth=(span(a,d)+span(b,c))*.5;
     if(!(depth>.1&&run>.1&&Math.abs((b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x))>.01))return;
-    const count=kind==='nightstands'?1:clamp(Math.round(run/depth),1,10);
+    const count=single||kind==='nightstands'?1:clamp(Math.round(run/depth),1,10);
     // Both models finish at z=.82, including their top board.
     const vertical=levels&&kind==='wardrobes'?levels.wardrobe/.82:levels&&kind==='nightstands'?levels.nightstand/.82:
       kind==='nightstands'?.24:kind==='consoles'?.32:kind==='benches'?.20:kind==='bayCabinets'?.74:1;
@@ -930,9 +931,12 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
   }
   const furniture=fittingRenderer({width,height,rise,sine,unit,blue,detail,panel,strip,quadAt,subQuad,serviceModule});
-  const fitting=(kind:Parameters<typeof furniture>[0],q:Point[])=>{
+  const shower=showerRenderer({sine,unit,rise,blue,detail,quadAt,subQuad,face,panel});
+  const fitting=(kind:Parameters<typeof furniture>[0],q:Point[],floor?:Point[],backing?:[number,number])=>{
     if(q.length===4&&q.every(p=>Number.isFinite(p.x+p.y))){
       if(kind==='wcBowl'||kind==='washBasin')return fixture(q,kind==='wcBowl'?'toilets':'basins');
+      if(kind==='shower')return shower(q,floor,backing);
+      if(kind==='closetBay')return wardrobe([q[2],q[3],q[0],q[1]],'wardrobes',[],true);
       if(kind==='bidetBowl')return fixture(q,'bidets');
       if(kind==='bathTub')return fixture(q,'baths',{u:.86,v:.72},false,false,true);
       if(kind==='vanityDouble'||kind==='vanitySingle'||kind==='vanityRight'){
@@ -1275,7 +1279,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const q of f.recycling??[])mesh.recyclingUnit(q.map(screen));
       for(const q of f.equipment??[])mesh.serviceModule(q.map(screen),false);
       for(const q of f.racks??[])mesh.serviceModule(q.map(screen),true);
-      for(const q of fittings??[])mesh.fitting(q.kind,q.ring.map(screen));
+      for(const q of fittings??[])mesh.fitting(q.kind,q.ring.map(screen),q.showerFloor?.map(screen),q.showerBacking);
       if(!cutaway)for(const {a,b,square} of f.posts)mesh.post(screen(a),screen(b),gauge*scale,square);
       if(cutaway)for(const {a,b} of [...f.sliders,...f.posts])mesh.strip(screen(a),screen(b),gauge*scale*.72,0,.12);
       else for(const {a,b,panels} of f.sliders)mesh.slider(screen(a),screen(b),gauge*scale,panels);

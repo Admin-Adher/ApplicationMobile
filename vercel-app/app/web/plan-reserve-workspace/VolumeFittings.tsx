@@ -9,6 +9,7 @@ const label:Record<FittingKind,[string,string,string]>={
   cart:['Bac à linge probable','Likely laundry bin','Carro de ropa probable'],
   stand:['Portant mobile','Rolling garment rack','Perchero móvil'],
   desk:['Bureau équipé','Computer desk','Escritorio con equipo'],
+  closetBay:['Module de dressing probable','Likely wardrobe module','Módulo de armario probable'],
   bathTub:['Baignoire','Bathtub','Bañera'],
   vanityDouble:['Meuble avec 2 vasques','Double vanity with 2 basins','Mueble con 2 lavabos'],
   vanitySingle:['Meuble avec vasque','Vanity with basin','Mueble con lavabo'],
