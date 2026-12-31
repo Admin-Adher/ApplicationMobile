@@ -1,3 +1,4 @@
+import { planIdentity, planReader } from './plan-reader-acl';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 export type ServerAuthority = {
@@ -95,12 +96,22 @@ async function readMediaAccess(request: Request, client: SupabaseClient, owner: 
   const refs = 'refs' in lookup ? lookup.refs.slice() : [lookup.ref];
   const caller = plan ? createUserScopedClient(token) : undefined;
   if ((plan && !caller) || request.signal.aborted) throw new Error('Media access unavailable');
-  const registry = client.rpc('server_read_media_batch', { p_user_id: owner, p_refs: refs });
-  const visibility = plan && caller ? caller.from('site_plans').select('id').in('id', [plan.id]) : undefined;
-  const [{ data, error }, scoped] = await Promise.all([
-    registry.abortSignal?.(request.signal) ?? registry,
-    visibility?.abortSignal?.(request.signal) ?? visibility,
-  ]);
+  const reader = plan && caller ? planReader() : undefined;
+  const ticket = reader && caller ? await planIdentity(caller, request.signal) : undefined;
+  if (reader && ticket?.actor !== owner) throw Error('Plan session unavailable');
+  const access = reader && ticket && plan && caller ? await reader(ticket, {
+    kind:'pdf', plan:plan.id, scope:plan.ref,
+  },caller,request.signal) : undefined;
+  const source = async () => {
+    const registry = client.rpc('server_read_media_batch', { p_user_id: owner, p_refs: refs });
+    const visibility = plan && caller ? caller.from('site_plans').select('id').in('id', [plan.id]) : undefined;
+    return Promise.all([
+      registry.abortSignal?.(request.signal) ?? registry,
+      visibility?.abortSignal?.(request.signal) ?? visibility,
+    ]);
+  };
+  const [{data,error},scoped] = access?.data ?
+    [{ data:access.data.service, error:null },{ data:[access.data.visible], error:null }] : await source();
   if (request.signal.aborted || (plan && (!scoped || scoped.error))) throw new Error('Plan visibility unavailable');
   const mediaPlan: AuthenticatedRequest['mediaPlan'] = plan ? { owner, ...plan,
     visible: Array.isArray(scoped?.data) && scoped.data.length === 1 && scoped.data[0].id === plan.id,
@@ -125,7 +136,13 @@ async function readMediaAccess(request: Request, client: SupabaseClient, owner: 
             !row.organization_id || typeof row.object_key !== 'string' || !row.object_key ||
             typeof row.provider !== 'string' || !row.provider))
         throw new Error('Invalid media registry');
-      if (mediaPlan) mediaPlan.candidates = data.candidates;
+      if (mediaPlan) {
+        if (access && mediaPlan.visible) {
+          await access.confirm({visible:{id:mediaPlan.id},service:data});
+          if (access.data) console.info('plan-reader-acl','pdf','granted','live');
+        }
+        mediaPlan.candidates = data.candidates;
+      }
       if (mediaBatch) mediaBatch.candidates = data.candidates;
     }
   }
