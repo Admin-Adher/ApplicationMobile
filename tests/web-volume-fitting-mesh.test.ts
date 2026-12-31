@@ -72,7 +72,17 @@ describe('Service equipment cutaway',()=>{
       expect(sample('diningSquare',angle).read(.03,.03)).toBe(255);
     }
   });
-  for(const kind of ['wcBowl','washBasin','stand','press','machine','sink','rack','chair','shirtPress','collarPress','formFinisher',
+  it('draws two separate recesses in a single continuous top',()=>{
+    for(const angle of [0,.5,1.3,2.4]){
+      const {read}=sample('vanityDouble',angle);
+      expect(read(.5,.46)).toBe(255);
+      for(const x of [.27,.77])expect(read(x,.46,0,0)).toBeLessThan(read(.5,.46,0,0));
+      const shower=sample('shower',angle);
+      expect(shower.read(.5,.36)).toBe(255);
+      expect(shower.read(.12,.6)).toBe(0);
+    }
+  });
+  for(const kind of ['bathTub','vanitySingle','vanityDouble','vanityRight','shower','bidetBowl','wcBowl','washBasin','stand','press','machine','sink','rack','chair','shirtPress','collarPress','formFinisher',
       'trouserFinisher','frontUnit','diningRound','diningRect','diningSquare','diningChair','deckSeat','deckChair',
       'paddedSeat','roundStand','bedStand'] as const){
     it('draws the '+kind+' during and after orbit',()=>{

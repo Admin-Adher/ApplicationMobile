@@ -12,6 +12,9 @@ import detect_nearby
 import detect_dining
 import detect_suite
 import detect_wetroom
+import detect_residential_wet
+import detect_shower
+import detect_wet_frames
 from detect_support import support
 from detect_dividers import find_dividers
 
@@ -22,8 +25,10 @@ def prepare(page):
             page.parent.get_ocgs() and any(not layer.get('on') for layer in page.parent.get_ocgs().values())):
         raise ValueError('unsupported page')
     symbols = []
+    interiors = []
     used = set()
-    for detector in (detect_laundry, detect_nearby, detect_dining, detect_suite, detect_wetroom):
+    for detector in (detect_laundry, detect_nearby, detect_dining, detect_suite, detect_wetroom,
+                     detect_residential_wet, detect_shower):
         for obj in detector.detect(page):
             pts = obj['ring']
             if any(not (0 <= x <= width and 0 <= y <= height) for x, y in pts):
@@ -33,10 +38,32 @@ def prepare(page):
                 continue
             used.add(identity)
             coords = [[round(x * 100 / width, 6), round(y * 100 / height, 6)] for x, y in pts]
+            if obj.get('interior') and len(obj['interior']) <= 64:
+                interiors.append([len(symbols), [[round(x * 100 / width, 6), round(y * 100 / height, 6)]
+                                                 for x, y in obj['interior']]])
             symbols.append([obj['kind'], coords])
             if len(symbols) > 320:
                 raise ValueError('symbol limit')
     packet = {'version': 1, 'width': width, 'height': height, 'items': symbols}
+    if interiors and len(interiors) <= 32:
+        packet['wetInteriors'] = interiors
+    if any(kind in ('shower', 'wcBowl', 'bidetBowl', 'bathTub', 'vanityDouble',
+                    'vanitySingle', 'vanityRight') for kind, _ in symbols):
+        frames = []
+        for obj in detect_wet_frames.detect(page):
+            (x0, y0), _, (x1, y1), _ = obj['ring']
+            frames.append([x0, y0, x1, y1])
+        openings = []
+        for obj in detect_wet_frames.openings(page):
+            (left, top), _, (right, end), _ = obj['ring']
+            openings.append([left, right, top, end, obj['returnTo'][1]])
+        if frames and len(frames) <= 64:
+            packet['wetFrames'] = frames
+        niches = detect_wet_frames.niches(page)
+        if niches:
+            packet['wetNiches'] = niches
+        if openings and len(openings) <= 32:
+            packet['wetOpenings'] = openings
     if any(kind == 'rack' for kind, _ in symbols):
         packet['support'] = support(page)
     dividers = find_dividers(page)

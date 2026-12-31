@@ -57,6 +57,30 @@ function guestBays(f:Floor,rooms:Floor['rooms']){
   }
   return out;
 }
+// A room name is a reason to check a drawing, never evidence of a fixture.
+export function wetRoomChecks(items:Row[],unmatched:string[]){
+  const expected=new Map<string,Set<string>>();
+  for(const name of unmatched)expected.set(name,new Set());
+  for(const item of items){
+    if(item.annex||!item.room)continue;
+    if(!expected.has(item.room))expected.set(item.room,new Set());
+    expected.get(item.room)!.add(item.kind==='fittings'?item.symbol:item.kind);
+  }
+  const missing:string[]=[];
+  for(const [name,seen] of expected){
+    const text=name.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toUpperCase();
+    if(/\b(TERRAZA|TERRASSE|TERRACE|CIRCULACION|EXTERIOR|OUTDOOR|HALL|PASILLO)\b/.test(text))continue;
+    if(/^(DUCHA|DOUCHE|SHOWER)\b/.test(text)){
+      if(!seen.has('shower'))missing.push(name);
+    }else if(/^(INODORO|WC|TOILETS?)\b/.test(text)){
+      if(!seen.has('toilets')&&!seen.has('wcBowl'))missing.push(name);
+    }else if(/^(S\.?\s*S|BANO|BATHROOM|SALLE DE BAIN[S]?)\b/.test(text)&&
+       !['baths','basins','bidets','toilets','washBasin','vanitySingle','vanityDouble','bathTub','wcBowl','bidetBowl','shower'].some(k=>seen.has(k))){
+      missing.push(name);
+    }
+  }
+  return missing;
+}
 export function inventory(floor:Floor,sheet?:Pick<VolumeLevel,'rooms'|'purpose'>){
   const items:Row[]=[];
   if(sheet?.purpose==='ceiling')return {items,unmatched:[] as string[]};
