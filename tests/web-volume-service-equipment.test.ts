@@ -70,3 +70,34 @@ describe('equipment within an enclosed service cell',()=>{
     expect(serviceFloor(sheet,slab,[...labels,[50,46,'VACÍO']],units)).toBeUndefined();
   });
 });
+
+describe('a service room between aligned wall bands',()=>{
+  function layout(breach=false){
+    const width=1000,height=800,pixels=new Uint32Array(width*height).fill(0xffffffff);
+    const slab=new Uint8Array(width*height);
+    for(let y=300;y<=450;y++){
+      for(let x=400;x<=520;x++){
+        if(x<403||x>517||y<303||y>447&&(!breach||x<432||x>488))pixels[y*width+x]=0xff111111;
+        if(y<360)slab[y*width+x]=1;
+      }
+    }
+    const units=Array.from({length:12},(_,i)=>{
+      const x=41+i%6*1.9,y=i<6?41:51;
+      return [{x,y},{x:x+1,y},{x:x+1,y:y+1},{x,y:y+1}];
+    });
+    return {sheet:{width,height,pixels},slab,units};
+  }
+  it('keeps the existing coordinates and closes only the verified room',()=>{
+    const {sheet,slab,units}=layout();
+    const result=serviceFloor(sheet,slab,labels,units);
+    expect(result).toHaveLength(1);
+    expect(Math.max(...result![0].map(p=>p.y*sheet.height/100))).toBeCloseTo(451);
+    expect(slab[440*sheet.width+440]).toBe(0);
+  });
+  it('does not bridge a broken rim, a void, or an unsupported half',()=>{
+    const {sheet,slab,units}=layout();
+    expect(serviceFloor(layout(true).sheet,slab,labels,units)).toBeUndefined();
+    expect(serviceFloor(sheet,slab,[...labels,[45,49,'SHAFT']],units)).toBeUndefined();
+    expect(serviceFloor(sheet,slab,labels,units.map(q=>q.map(p=>({...p,y:p.y>50?p.y-8:p.y}))))).toBeUndefined();
+  });
+});
