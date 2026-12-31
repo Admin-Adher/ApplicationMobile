@@ -815,6 +815,7 @@ export function serviceFloor(sheet:SheetPixels,slab:Uint8Array,lines:PlanAnalysi
     const p=pixels[k];
     if((p&255)+(p>>>8&255)+(p>>>16&255)<252)mask[k]=1;
   }
+  const frames=serviceFrames(sheet,slab,evidence,mask);
   const pen=Math.round(Math.max(w,h)*.003);
   filter(mask,tmp,w,pen,true);
   filter(mask,tmp,w,pen,false);
@@ -835,6 +836,11 @@ export function serviceFloor(sheet:SheetPixels,slab:Uint8Array,lines:PlanAnalysi
     for(let i=0;i<used;i+=2)result.fill(1,queue[i],queue[i+1]);
     added+=size;
   });
+  for(const {left,right,top,bottom} of frames){
+    for(let y=top;y<=bottom;y++)for(let k=y*w+left;k<=y*w+right;k++){
+      if(!result[k]){result[k]=1;added++;}
+    }
+  }
   if(!added||added>n*.06)return;
   // Include thin, fully enclosed pen seams inside the newly restored area.
   const next=result.slice();
@@ -850,4 +856,66 @@ export function serviceFloor(sheet:SheetPixels,slab:Uint8Array,lines:PlanAnalysi
   });
   const corrected=boundaries(result,w,h);
   if(corrected.length)return corrected;
+}
+
+// Confirm a room independently of the thin lines around machines. Two
+// parallel wall bands must span the same height, with a matching cap and
+// sill, several separate units, an existing floor and no marked opening
+// to the level below. Only fill the measured interior of this frame.
+function serviceFrames(sheet:SheetPixels,slab:Uint8Array,evidence:Uint8Array,mask:Uint8Array){
+  const {width:w,height:h}=sheet;
+  type Band={x:number;y:number;end:number};
+  const bands:Band[]=[];
+  for(let x=3;x<w-3;x++){
+    let first=-1,last=-1,ink=0,paired=0;
+    for(let y=1;y<h;y++){
+      const i=y*w+x;
+      if(mask[i]&&y<h-1){
+        if(first<0)first=y;
+        last=y;ink++;
+        if(mask[i-1]||mask[i+1]||mask[i-2]||mask[i+2])paired++;
+      }else if(first>=0&&(y-last>5||y===h-1)){
+        const height=last-first+1;
+        if(height>=96&&height<=440&&ink>=height*.89&&paired>=height*.74&&
+          !bands.slice(-10).some(b=>x-b.x<=4&&Math.abs(first-b.y)<8&&Math.abs(last-b.end)<8)){
+          bands.push({x,y:first,end:last});
+          if(bands.length>160)return [];
+        }
+        first=-1;ink=paired=0;
+      }
+    }
+  }
+  const frames:{left:number;right:number;top:number;bottom:number}[]=[];
+  const solid=(left:number,right:number,y:number)=>{
+    if(y<3||y>=h-3)return false;
+    let single=0,double=0,gap=0;
+    for(let x=left;x<=right;x++){
+      let weight=0;
+      for(let j=y-3;j<=y+3;j++)weight+=mask[j*w+x];
+      if(weight){single++;gap=0;}else if(++gap>18)return false;
+      if(weight>=2)double++;
+    }
+    const width=right-left+1;
+    return single>=width*.87&&double>=width*.79;
+  };
+  let budget=2*w*h;
+  for(let i=0;i<bands.length;i++)for(let j=i+1;j<bands.length;j++){
+    const a=bands[i],b=bands[j],left=a.x,right=b.x;
+    if(right-left>320)break;
+    if(right-left<70||Math.abs(a.y-b.y)>8||Math.abs(a.end-b.end)>8)continue;
+    const top=Math.max(a.y,b.y),bottom=Math.min(a.end,b.end);
+    if(!solid(left,right,top)||!solid(left,right,bottom))continue;
+    const area=(right-left+1)*(bottom-top+1);
+    if(area>w*h*.035||(budget-=area)<0)return [];
+    let blocked=false,known=0,items=0,upper=0,lower=0;
+    for(let y=top;y<=bottom;y++)for(let x=left;x<=right;x++){
+      const i=y*w+x;
+      if(evidence[i]===2)blocked=true;
+      if(slab[i])known++;
+      if(evidence[i]===1){items++;if(y<(top+bottom)/2)upper++;else lower++;}
+    }
+    if(!blocked&&known>=area*.22&&known<area*.99&&items>=7&&upper>=2&&lower>=2)
+      frames.push({left,right,top,bottom});
+  }
+  return frames;
 }
