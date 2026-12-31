@@ -65,7 +65,27 @@ function reserveTurn(duration: number) {
   return () => { clearTimeout(timer); release(); };
 }
 
-export function beginPlanChoice() { return reserveTurn(windowMs); }
+export function beginPlanChoice() {
+  let release: (() => void) | undefined;
+  let started = 0, last = 0, closed = false;
+  function refresh() {
+    if (closed) return;
+    const now = Date.now();
+    // A long pause starts a new search. Continuous typing, on the other
+    // hand, must yield after 4.5 s even if the dialog remains open.
+    if (!release || now - last >= windowMs) started = now;
+    last = now;
+    const remaining = 3 * windowMs - (now - started);
+    if (remaining <= 0) return;
+    // Join the current turn *before* releasing the previous hold. Already
+    // waiting rows keep the same promise across a burst of input changes.
+    const previous = release;
+    release = reserveTurn(Math.min(windowMs, remaining));
+    previous?.();
+  }
+  refresh();
+  return Object.assign(() => { closed = true; release?.(); }, { refresh });
+}
 
 // Rows can enter and leave the viewport many times during filtering. A
 // thumbnail in a running background batch cannot be promoted on click.

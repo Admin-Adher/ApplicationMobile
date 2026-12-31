@@ -5,6 +5,7 @@ import { readPlanPreview } from './plan-preview-cache';
 import { loadPdfJs, createDedicatedPdfLoadingTask } from './pdfjs-client';
 import { usePrivateMediaAccess } from './usePrivateMedia';
 import { beginPlanChoice, stableThumbnail } from './plan-switch-priority';
+import { pendingForegroundRead } from '../../../lib/plan-read-priority';
 import css from './PlanSwitcher.module.css';
 
 const copy = {
@@ -102,6 +103,11 @@ function PlanThumbnail({ plan, owner }: { plan: SwitchPlan; owner: string }) {
           const cancelled = new Promise<string>(resolve => {
             signal.addEventListener('abort', () => resolve(''), { once: true });
           });
+          // A fresh filter may have changed while this row was queued or
+          // checking its local preview. Leave already rendered rows alone.
+          const wait = pendingForegroundRead();
+          if (wait) await Promise.race([wait, cancelled]);
+          if (signal.aborted) return;
           const data = await Promise.race([drawPreview(url, type, signal), cancelled]);
           if (!signal.aborted) setImage(data);
         }
@@ -146,6 +152,7 @@ export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disa
   const sequence = useMemo(() => planSequence(plans, selectedId, lang), [plans, selectedId, lang]);
   const dialog = useRef<HTMLDialogElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const choice = useRef<ReturnType<typeof beginPlanChoice> | null>(null);
   const [open, setOpen] = useState(false);
   const [all, setAll] = useState(false);
   const [query, setQuery] = useState('');
@@ -155,12 +162,15 @@ export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disa
     const node = dialog.current;
     if (!node || !open) return;
     node.showModal();
-    const release = beginPlanChoice();
+    const release = choice.current = beginPlanChoice();
     node.querySelector<HTMLInputElement>('input[type=search]')?.focus({preventScroll:true});
     list.current?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'center' });
-    return () => { release(); node.close(); };
+    return () => { choice.current = null; release(); node.close(); };
   }, [open]);
-  useEffect(() => { if (list.current) list.current.scrollTop = 0; }, [query, all]);
+  useEffect(() => {
+    choice.current?.refresh();
+    if (list.current) list.current.scrollTop = 0;
+  }, [query, all]);
   useEffect(() => {
     const start=!!chooseFirst && !disabled;
     if(start){setAll(true);setQuery('');}
