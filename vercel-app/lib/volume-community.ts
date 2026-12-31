@@ -1,14 +1,14 @@
 import {createHash} from 'node:crypto';
 import type {StoreCall} from './volume-profile';
-import {kinds} from './volume-shape-kinds';
+import {kinds,isVariant} from './volume-shape-kinds';
 
 export {kinds};
 export type Sample={kind:typeof kinds[number];values:number[]};
 export type CommunityRequest={owner:string;projectId:string;action:'read'|'contribute'|'learn'|'withdraw';samples?:Sample[]};
 type Entry={account:string;site:string;times:number[];samples:Sample[]};
-// At most 108 fixed-width numeric samples per row. Sixteen KiB includes
+// At most 148 fixed-width numeric samples per row. Twenty-four KiB includes
 // timestamps and both digests. The API request limit is independent.
-const lifetime=180*24*60*60*1000,maxEntries=256,maxSites=16,maxBytes=maxEntries*16*1024;
+const lifetime=180*24*60*60*1000,maxEntries=256,maxSites=16,maxBytes=maxEntries*24*1024;
 const id=(s:unknown):s is string=>typeof s==='string'&&s.length>0&&s.length<=255&&s.trim()===s&&
   !/[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(s);
 const digest=(...parts:string[])=>createHash('sha256').update(JSON.stringify(['volume-community-v1',...parts])).digest('hex');
@@ -223,7 +223,8 @@ export async function community(change:CommunityRequest,org:string,call:StoreCal
     // Never suggest two equally supported incompatible labels for the
     // same coarsened shape. Keep support private, even for one example.
     const models=candidates.filter(({model,support})=>!candidates.some(other=>
-      other.model.kind!==model.kind&&other.support>=support&&ambiguous(other.model.values,model.values)
+      other.model.kind!==model.kind&&other.support>=support&&
+      isVariant(other.model.kind)===isVariant(model.kind)&&ambiguous(other.model.values,model.values)
     )).map(c=>c.model);
     return {models,contributed:rows.some(own)};
   };

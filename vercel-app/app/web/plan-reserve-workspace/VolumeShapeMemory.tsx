@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState} from 'react';
 import type {Lang} from '../../../../lib/copilot/contracts';
+import {variantsFor} from '../../../lib/volume-shape-kinds';
 import type {ShapeSession} from './volume-shape-session';
 import type {ShapeKind} from './volume-shape-store';
 import css from './VolumeViewer.module.css';
@@ -29,13 +30,13 @@ function labels(lang:Lang){
     thresholdDetails:t('Seuils','Thresholds','Umbrales'),
     jambDetails:t('Jambages','Jambs','Jambas'),
     trackDetails:t('Rails de panneaux','Panel tracks','Guías de paneles'),
-    swingDetails:t('Doubles battants','Double swing doors','Puertas de doble hoja'),
+    swingDetails:t('Ouverture à double action','Double-acting door','Puerta de vaivén'),
     openingDetails:t('Ouvertures','Openings','Huecos'),
     passageDetails:t('Passages','Passages','Pasos'),
     hallDetails:t('Accès de vestibule','Vestibule entrances','Accesos de vestíbulo'),
     sideEntries:t('Accès latéraux','Side entrances','Accesos laterales'),
     suiteEntries:t('Entrées de suite','Suite entrances','Entradas de suite'),
-    sliderEntries:t('Passages coulissants','Sliding passages','Pasos correderos'),
+    sliderEntries:t('Accès coulissant probable','Possible sliding entrance','Posible acceso corredizo'),
     coverEdges:t('Rives de toiture','Roof edges','Bordes de cubierta'),
     slabEdges:t('Bords de dalle','Slab edges','Bordes de losa'),
     islands:t('Îlots de cuisine','Kitchen islands','Islas de cocina'),
@@ -55,6 +56,26 @@ function labels(lang:Lang){
     glazingFaces:t('Fenêtres et baies vitrées','Windows and glazing','Ventanas y ventanales'),
     doorFrames:t('Portes','Doors','Puertas'),
     chairs:t('Chaises','Chairs','Sillas'),loungers:t('Banquettes de terrasse','Terrace seats','Asientos de terraza'),
+    hingedDoor:t('Porte battante','Hinged door','Puerta abatible'),
+    doubleLeafDoor:t('Porte à deux vantaux','Double-leaf door','Puerta de dos hojas'),
+    slidingDoor:t('Porte coulissante','Sliding door','Puerta corrediza'),
+    pocketDoor:t('Porte à galandage','Pocket door','Puerta corrediza empotrada'),
+    foldingDoor:t('Porte pliante','Folding door','Puerta plegable'),
+    fixedWindow:t('Fenêtre fixe','Fixed window','Ventana fija'),
+    hingedWindow:t('Fenêtre battante','Casement window','Ventana abatible'),
+    slidingWindow:t('Fenêtre coulissante','Sliding window','Ventana corrediza'),
+    frenchDoor:t('Porte-fenêtre','French door','Puertaventana'),
+    slidingBay:t('Baie vitrée coulissante','Sliding glass door','Ventanal corredizo'),
+    facadeWall:t('Mur de façade','Exterior wall','Muro de fachada'),
+    interiorWall:t('Mur intérieur','Interior wall','Muro interior'),
+    partyWall:t('Mur mitoyen','Party wall','Muro medianero'),
+    solidPartition:t('Cloison pleine','Solid partition','Tabique opaco'),
+    glassPartition:t('Cloison vitrée','Glazed partition','Tabique de vidrio'),
+    lowPartition:t('Cloison basse','Low partition','Tabique bajo'),
+    straightStair:t('Escalier droit','Straight stairs','Escalera recta'),
+    quarterStair:t('Escalier quart tournant','Quarter-turn stairs','Escalera de cuarto de vuelta'),
+    halfStair:t('Escalier demi-tournant','Half-turn stairs','Escalera de media vuelta'),
+    angledLandingStair:t('Virage oblique sur palier','Oblique turn at landing','Giro oblicuo en el descanso'),
   };
   return {
     names,title:t('Mémoire des formes','Shape memory','Memoria de formas'),
@@ -66,6 +87,10 @@ function labels(lang:Lang){
     show:t('Afficher les ajouts','Show additions','Mostrar elementos nuevos'),
     hide:t('Masquer les ajouts','Hide additions','Ocultar elementos nuevos'),
     choose:t('Type de forme','Shape type','Tipo de forma'),
+    subtype:t('Sous-type facultatif','Optional subtype','Subtipo opcional'),
+    hypothesis:t('Hypothèse à vérifier','Possible match to check','Hipótesis por verificar'),
+    checkSubtype:t('Précisez le sous-type seulement si le PDF le confirme.',
+      'Choose a subtype only if the PDF confirms it.','Elige un subtipo solo si el PDF lo confirma.'),
     similar:t('Forme similaire déjà en mémoire','Similar shape in memory','Forma similar en memoria'),
     unreviewed:t('Voir la prochaine forme sans correspondance','Next unmatched shape','Siguiente forma sin coincidencia'),
     compare:t('Vérifiez la forme sur le PDF avant de la valider.','Check the shape in the PDF before confirming it.',
@@ -110,7 +135,7 @@ export function VolumeShapeMemory({memory,lang}:{memory:ShapeSession;lang:Lang})
   const [picked,setPicked]=useState(0);
   const [confirm,setConfirm]=useState<'clear'|'withdraw'>();
   const canvas=useRef<HTMLCanvasElement>(null);
-  const [preview,setPreview]=useState<{index:number;paint:ShapeSession['paint'];ok:boolean}>();
+  const [preview,setPreview]=useState<{index:number;kind:ShapeKind;paint:ShapeSession['paint'];ok:boolean;subtype?:ShapeKind}>();
   const {items,paint,state,added}=memory;
   const busy=state==='pending'||state==='saving';
   const groups=[...new Set(items)];
@@ -119,14 +144,18 @@ export function VolumeShapeMemory({memory,lang}:{memory:ShapeSession;lang:Lang})
   const position=indices.indexOf(index);
   const known=new Set(memory.known??[]);
   const next=indices.slice(position+1).concat(indices.slice(0,position)).find(i=>!known.has(i));
-  const current=preview?.index===index&&preview.paint===paint?preview:undefined;
+  const current=preview?.index===index&&preview.kind===kind&&preview.paint===paint?preview:undefined;
+  const variants:readonly ShapeKind[]=kind?variantsFor(kind):[];
+  const suggestion=memory.variants?.[index];
+  // Only an explicit selection on this painted excerpt can accompany a validation.
+  const subtype=current?.subtype&&variants.includes(current.subtype)?current.subtype:undefined;
   useEffect(()=>{
     const node=canvas.current;
     if(!open||!node||!kind)return;
     try{
       paint(index,node);
-      setPreview({index,paint,ok:true});
-    }catch{setPreview({index,paint,ok:false});}
+      setPreview({index,kind,paint,ok:true});
+    }catch{setPreview({index,kind,paint,ok:false});}
   },[open,index,kind,paint]);
   function move(step:number){
     setPicked(indices[(position+step+indices.length)%indices.length]);
@@ -169,10 +198,23 @@ export function VolumeShapeMemory({memory,lang}:{memory:ShapeSession;lang:Lang})
         {known.size>0&&next!==undefined&&<button type="button" disabled={busy}
           onClick={()=>setPicked(next)}>{t.unreviewed}</button>}
         {current&&!current.ok&&<span role="alert">{t.missing}</span>}
+        {current?.ok&&variants.length>0&&<>
+          {suggestion&&variants.includes(suggestion)&&<span role="status">{t.hypothesis} · {t.names[suggestion]}</span>}
+          <div className={css.shapeChoice}>
+            <select aria-label={t.subtype} disabled={busy} value={subtype??''} onChange={event=>{
+              const value=event.currentTarget.value;
+              setPreview({...current,subtype:variants.find(k=>k===value)});
+            }}>
+              <option value="">{t.subtype}</option>
+              {variants.map(k=><option key={k} value={k}>{t.names[k]}</option>)}
+            </select>
+          </div>
+          <small>{t.checkSubtype}</small>
+        </>}
         <small>{t.privacy}</small>
         <button className={css.shapeShare} type="button" disabled={state!=='ready'||!current?.ok}
-          onClick={()=>memory.validate(index,true)}>{t.share}</button>
-        <button type="button" disabled={busy||!current?.ok} onClick={()=>memory.validate(index,false)}>{t.save}</button>
+          onClick={()=>memory.validate(index,true,subtype)}>{t.share}</button>
+        <button type="button" disabled={busy||!current?.ok} onClick={()=>memory.validate(index,false,subtype)}>{t.save}</button>
       </>:<span>{t.empty}</span>}
       <div role="status">{message}</div>
       {state==='local'&&<div className={css.shapeChoice}>

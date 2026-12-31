@@ -121,3 +121,38 @@ describe('Authorized shape measurements',()=>{
     controller.abort();
   });
 });
+
+describe('Explicit architectural qualification',()=>{
+  it('sends only an eligible reviewed detail and withdraws suggestions from the inspected sheet',async()=>{
+    const {sheet,level}=drawing();
+    const clean={...level,wardrobes:undefined,nightstands:undefined,stairs:level.wardrobes};
+    const sample=shapeExamples(sheet,clean)[0].sample;
+    const variant={kind:'straightStair',values:sample.values};
+    const model={...variant,values:sample.values.map(n=>Math.min(244,4+16*Math.round((n-4)/16)))};
+    const events:ShapeSession[]=[],sent:object[]=[];
+    const controller=new AbortController();
+    const show=await connectShapes(identity,'asset',sheet,[],controller.signal,async body=>{
+      sent.push(body);
+      return (body as {action:string}).action==='learn'?{models:[model],contributed:true}:empty;
+    },(_,memory)=>events.push(memory),local,empty);
+    show!(clean);
+    const current=()=>events[events.length-1];
+    const initial=current();
+    expect(initial.items).toEqual(['stairs']);
+    initial.validate(0,true,'fixedWindow');
+    initial.validate(0,true,'beds');
+    expect(sent).toHaveLength(0);
+    initial.validate(0,true,'straightStair');
+    await Promise.resolve();
+    expect(sent).toEqual([{owner:identity.userId,projectId:identity.projectId,action:'learn',samples:[variant]}]);
+    expect(current().variants).toEqual(['straightStair']);
+    expect(current().added).toEqual([]);
+    current().action('withdraw');
+    await Promise.resolve();
+    initial.validate(0,true,'straightStair');
+    expect(sent).toHaveLength(2);
+    expect(current().known).toEqual([]);
+    expect(current().variants).toEqual([]);
+    controller.abort();
+  });
+});

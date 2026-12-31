@@ -119,25 +119,25 @@ describe('Local shape signatures',()=>{
     const examples=shapeKinds.flatMap(k=>Array.from({length:Math.floor(2048/shapeKinds.length)},(_,i)=>sample(k,i)));
     const full=saveShapes(id,'all',examples,s)!;
     const list=full.rows[0].samples;
-    expect(list).toHaveLength(64);
-    for(const k of shapeKinds)expect([Math.floor(64/shapeKinds.length),Math.ceil(64/shapeKinds.length)]).toContain(list.filter(v=>v.kind===k).length);
+    expect(list).toHaveLength(shapeKinds.length);
+    for(const k of shapeKinds)expect(list.filter(v=>v.kind===k)).toHaveLength(1);
     expect(saveShapes(id,'all',examples,s)).toEqual(full);
     const many=Array.from({length:160},(_,i)=>sample('chairs',i));
     const last=sample('loungers',255);
     const rare=saveShapes(id,'all',[...many,...many,last],s)!.rows[0].samples;
     expect(rare).toContainEqual(last);
-    expect(rare).toHaveLength(64);
-    expect(new Set(rare.map(x=>JSON.stringify(x))).size).toBe(64);
+    expect(rare).toHaveLength(shapeKinds.length);
+    expect(new Set(rare.map(x=>JSON.stringify(x))).size).toBe(shapeKinds.length);
     expect(saveShapes(id,'sofas',[sample('sofas')],s)?.rows[0].samples).toContainEqual(last);
   });
 
   it('evicts the oldest approval after 24 sheets even at maximum descriptor size',async()=>{
     const s=local(),ids=await Promise.all(Array.from({length:25},(_,i)=>key('p','a',i+1)));
-    const examples=Array.from({length:64},(_,i)=>sample('headboardBackings',255-i));
+    const examples=Array.from({length:shapeKinds.length},(_,i)=>sample('headboardBackings',255-i));
     for(const id of ids)expect(saveShapes(id,'all',examples,s)).toBeDefined();
     const saved=readShapes(ids[0],s)!;
     expect(saved.rows.map(r=>r.page)).toEqual(ids.slice(1).map(r=>r.page));
-    expect(saved.rows.every(r=>r.samples.length===64)).toBe(true);
+    expect(saved.rows.every(r=>r.samples.length===shapeKinds.length)).toBe(true);
     expect(s.raw.size).toBe(1);
   });
 
@@ -163,10 +163,10 @@ describe('Local shape signatures',()=>{
     saveShapes(id,'all',row.samples,s);
     const [storageKey]=s.raw.keys();
     const preserved=saveShapes(other,'all',[sample('stairs')],s);
-    const values=['{','null','', 'x'.repeat(230000),...[{},
+    const values=['{','null','', 'x'.repeat(300000),...[{},
       [null],[{...row,scope:other.scope}],[{...row,extra:1}],[{...row,page:'raw'}],
       [{...row,samples:[]}],[{...row,samples:[sample(),sample()]}],[{...row,samples:[{...sample(),location:[3,4]}]}],
-      [{...row,samples:Array.from({length:65},(_,i)=>sample('beds',i))}],
+      [{...row,samples:Array.from({length:shapeKinds.length+1},(_,i)=>sample('beds',i))}],
       [row,{...row,revision:alt.revision}],[row,{...row,page:alt.page}],Array(25).fill(row)
     ].map(v=>JSON.stringify(v))];
     for(const text of values){

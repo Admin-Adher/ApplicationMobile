@@ -2,7 +2,8 @@ import { insideRoom } from './volume-geometry';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { VolumeLevel } from './volume-geometry';
-import { shapeKinds, type ShapeKind, type ShapeSample } from './volume-shape-store';
+import { families,isVariant } from '../../../lib/volume-shape-kinds';
+import { type ShapeKind, type ShapeSample } from './volume-shape-store';
 
 type Example={sample:ShapeSample;quad:Point[]};
 const mean=(v:number[])=>v.reduce((a,b)=>a+b,0)/v.length;
@@ -166,7 +167,7 @@ export function shapeExamples(sheet:SheetPixels,level:VolumeLevel):Example[]{
   const groups={...level,...architecturalExamples(sheet,level),cooktops,
     islands:units.map(k=>k.top),singleSinks:units.filter(k=>k.single).map(k=>k.sink),
     doubleSinks:units.filter(k=>!k.single).map(k=>k.sink),counterSeats:units.flatMap(k=>k.seats.slice(0,4))};
-  for(const kind of shapeKinds){
+  for(const kind of families){
     const limit=kind==='wallFaces'||kind==='partitionFaces'?512:
       kind==='chairs'||kind==='glazingFaces'?160:kind==='doorFrames'?128:100;
     for(const quad of (groups[kind]??[]).slice(0,limit)){
@@ -194,10 +195,13 @@ export function shapeExamples(sheet:SheetPixels,level:VolumeLevel):Example[]{
 // A weak or ambiguous model cannot override the geometric detector.
 export function shapeMatcher(training:ShapeSample[]){
   const enabled=new Set(training.map(x=>x.kind));
+  // Compete within the same level. A window and its mechanism may
+  // legitimately have the exact same measured signature.
+  const broad=training.filter(s=>!isVariant(s.kind)),fine=training.filter(s=>isVariant(s.kind));
   function matches(kind:ShapeKind,values?:number[]){
     if(!values||!enabled.has(kind))return false;
     let best=Infinity,other=Infinity;
-    for(const sample of training){
+    for(const sample of isVariant(kind)?fine:broad){
       const size=Math.max(Math.abs(values[0]-sample.values[0]),Math.abs(values[1]-sample.values[1]));
       if(size>24)continue;
       let error=0;
@@ -212,13 +216,13 @@ export function shapeMatcher(training:ShapeSample[]){
 }
 
 // The thumbnail is drawn only into the active inspector. It is never encoded.
-export function paintShape(sheet:SheetPixels,q:Point[],canvas:HTMLCanvasElement){
+export function paintShape(sheet:SheetPixels,q:Point[],canvas:HTMLCanvasElement,margin=1.35){
   const ctx=canvas.getContext('2d');
   if(!ctx)throw Error('CANVAS');
   const {width:w,height:h,pixels}=sheet,tw=canvas.width,th=canvas.height;
   const xs=q.map(p=>p.x*w/100),ys=q.map(p=>p.y*h/100);
   const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
-  const scale=1.35*Math.max((x1-x0)/tw,(y1-y0)/th);
+  const scale=margin*Math.max((x1-x0)/tw,(y1-y0)/th);
   const left=(x1+x0-scale*tw)/2,top=(y1+y0-scale*th)/2;
   const image=ctx.createImageData(tw,th);
   const data=new Uint32Array(image.data.buffer);
