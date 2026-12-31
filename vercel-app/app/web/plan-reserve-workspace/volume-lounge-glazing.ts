@@ -130,9 +130,19 @@ export function loungeGlazing(sheet:SheetPixels,level:VolumeLevel,supported:(p:P
          [...blocked,...sliders].map(frame).some(f=>overlap(f)>=0&&acrossTrack(f)))continue;
       const cuts=lines.filter(f=>f===run||overlap(f)>10&&Math.abs(f.a-f.b)<2&&
         Math.min(f.a,f.b)>=top-1&&Math.max(f.a,f.b)<=bottom+1);
-      if(lines.some(f=>!cuts.includes(f)&&f.r>l+4&&f.l<r-4&&acrossTrack(f)))continue;
+      // A parallel continuation may end on the inside face of a thick
+      // jamb. Keep it intact and stop the glazing at the inner endpoint.
+      let first=l,last=r;
+      for(const f of lines){
+        if(cuts.includes(f)||!acrossTrack(f)||f.r<=l+4||f.l>=r-4)continue;
+        if(Math.abs(f.a-f.b)>.65||Math.min(f.a,f.b)<top-1||Math.max(f.a,f.b)>bottom+1||
+          overlap(f)>Math.min(8,len*.045))continue;
+        if(f.l<l-12)first=Math.max(first,f.r);
+        if(f.r>r+12)last=Math.min(last,f.l);
+      }
+      if(lines.some(f=>!cuts.includes(f)&&f.r>Math.max(l+4,first)&&f.l<Math.min(r-4,last)&&acrossTrack(f)))continue;
       const result=walls.filter(w=>!cuts.some(f=>f.wall===w));
-      const left=at(l,center),right=at(r,center);
+      const left=at(first,center),right=at(last,center);
       if(!valid(left)||!valid(right))continue;
       for(const f of cuts){
         const {a,b}=f.wall,forward=along(px(a))<along(px(b));
@@ -234,7 +244,14 @@ export function loungeGlazing(sheet:SheetPixels,level:VolumeLevel,supported:(p:P
         };
         let annotated=false;
         if(panels===4){
-          if(!graded(a,b,c,d)&&!graded(d,c,b,a))continue;
+          // A subpixel change in the reference table can put a sample
+          // column between two pixels. Keep the same strict test across
+          // all four leaves and both travel marks at the measured stops.
+          const shifted=(delta:number)=>{
+            const [p,q,r,s]=Array.from({length:4},(_,i)=>channel(k,l+len*(i+.5)/4+delta));
+            return graded(p,q,r,s)||graded(s,r,q,p);
+          };
+          if(!graded(a,b,c,d)&&!graded(d,c,b,a)&&!shifted(-.5)&&!shifted(.5))continue;
           if(!motionAcross())continue;
         }else{
           const moves=[1,2,3].filter(i=>travel(k,i)).length;

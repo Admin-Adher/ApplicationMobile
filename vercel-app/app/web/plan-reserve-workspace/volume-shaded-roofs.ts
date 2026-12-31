@@ -23,6 +23,86 @@ function smooth(points:Point[],w:number,h:number){
   return kept;
 }
 
+// Some sheets label slopes on the broad roof only. An adjacent L-shaped
+// strip can still show three annular outlets. Require the elbow under the
+// traced slab and two exposed arms with a separate outlet on each one.
+// Never remove part of the slab or extend across it to join those arms.
+function drainStrips(raster:SheetPixels,step:number,w:number,h:number,ids:Int32Array,floor:Uint8Array){
+  const {pixels,width,height}=raster;
+  const intensity=(x:number,y:number)=>{
+    const p=pixels[y*width+x];return ((p&255)+(p>>>8&255)+(p>>>16&255))/3;
+  };
+  const rays=Array.from({length:16},(_,i)=>[Math.cos(i*Math.PI/8),Math.sin(i*Math.PI/8)]);
+  const drains:Point[]=[];
+  for(const id of ids){
+    const u=(id%w)*step,v=Math.floor(id/w)*step;
+    for(let x=u;x<u+step;x++)for(let y=v;y<v+step;y++){
+      if(x<6||y<6||x+6>=width||y+6>=height||intensity(x,y)<240)continue;
+      let dark=0,light=0,core=0;
+      for(const [c,s] of rays){
+        const value=(r:number)=>intensity(x+Math.round(r*c),y+Math.round(r*s));
+        if(value(3)<120)dark++;
+        if(value(1)>165)core++;
+        if(value(5)>175)light++;
+      }
+      if(dark<14||light<8||core<2||drains.some(p=>Math.hypot(p.x-x,p.y-y)<14))continue;
+      drains.push({x,y});
+      if(drains.length>3)return [];
+    }
+  }
+  if(drains.length!==3)return [];
+  const at=(p:Point)=>Math.floor(p.x/step)+w*Math.floor(p.y/step);
+  const corners=drains.filter(p=>floor[at(p)]);
+  if(corners.length!==1)return [];
+  const joint=corners[0];
+  const free=new Uint8Array(w*h).fill(1);
+  for(const id of ids)if(!floor[id])free[id]=0;
+  const queue=new Int32Array(ids.length+1),arms:Point[][]=[];
+  const directions=new Map<boolean,Point>();
+  for(const drain of drains){
+    const seed=at(drain);
+    if(floor[seed])continue;
+    if(free[seed])return [];
+    const {end,a,b,closed}=flood(free,w,h,queue,seed);
+    if(!closed||end<ids.length*.2||end<a*b*.7||Math.min(a,b)<5||Math.max(a,b)<Math.min(a,b)*4)return [];
+    const horizontal=a>b;
+    const dx=Math.abs(drain.x-joint.x),dy=Math.abs(drain.y-joint.y);
+    if((horizontal?dx:dy)<Math.max(a,b)*step*.35)return [];
+    directions.set(horizontal,drain);
+    let l=w,t=h;
+    for(let j=0;j<end;j++){
+      l=Math.min(l,queue[j]%w);
+      t=Math.min(t,Math.floor(queue[j]/w));
+    }
+    // Inscribe a strip in the free component. Exclude stepped ends and
+    // partial rows. A hole in the core invalidates the entire inference.
+    const start=(horizontal?l:t)+2,stop=start+Math.max(a,b)-4;
+    const startRow=horizontal?t:l,stopRow=startRow+Math.min(a,b);
+    let low=stopRow,high=startRow;
+    for(let j=startRow;j<stopRow;j++){
+      let complete=true;
+      for(let i=start;i<stop;i++)if(free[horizontal?j*w+i:i*w+j]!==2){complete=false;break;}
+      if(!complete)continue;
+      if(j>high&&high>startRow)return [];
+      low=Math.min(low,j);high=j+1;
+    }
+    if(high-low<5||(stop-start)*(high-low)<end*.55)return [];
+    const point=(i:number,j:number)=>({x:(horizontal?i:j)*step*100/width,y:(horizontal?j:i)*step*100/height});
+    const p=start+.5,q=stop-.5,s=low+.5,e=high-.5;
+    const arm=[point(p,s),point(q,s),point(q,e),point(p,e)];
+    if(!inside({x:drain.x*100/width,y:drain.y*100/height},arm))return [];
+    arms.push(arm);
+    for(let j=0;j<end;j++)free[queue[j]]=3;
+  }
+  const cross=directions.get(true),rise=directions.get(false);
+  if(!cross||!rise)return [];
+  // The buried outlet must lie between the elbow and a free outlet.
+  const along=(x:number,a:number,b:number)=>Math.min(a,b)<=x&&x<=Math.max(a,b);
+  const xAligned=Math.abs(cross.y-joint.y)<=3*step&&along(joint.x,rise.x,cross.x);
+  const yAligned=Math.abs(rise.x-joint.x)<=3*step&&along(joint.y,rise.y,cross.y);
+  return xAligned||yAligned?arms:[];
+}
+
 // A sloped surface seen beyond an upper floor is a separate, indicative
 // layer. Never use these rings to place walls, rooms, fixtures or pins.
 export function traceShadedRoofs(raster:SheetPixels,lines:PlanAnalysis['lines'],footprints:Point[][]):Point[][]{
@@ -99,6 +179,7 @@ export function traceShadedRoofs(raster:SheetPixels,lines:PlanAnalysis['lines'],
   for(let y=0;y<size;y+=w)for(let x=y+1;x<y+w;x++)floor[x]^=floor[x-1];
   const queue=new Int32Array(size);
   const result:Point[][]=[];
+  const strips:Int32Array[]=[];
   for(let k=0;k<size;k++){
     if(mask[k])continue;
     const {end,first,a,b,closed}=flood(mask,w,h,queue,k);
@@ -114,6 +195,10 @@ export function traceShadedRoofs(raster:SheetPixels,lines:PlanAnalysis['lines'],
         if((id%w>=j&&floor[id-j])||(id%w+j<w&&floor[id+j])||floor[id-w*j]||floor[id+w*j]){touch++;break;}
       }
     }
+    if(ring&&hits>=end*.75&&overlap>end*.09&&overlap<=end*.35&&touch>=end*.15&&
+        end>size*.0025&&end<size*.05&&!falls.some(p=>inside({x:p.x*sx*100/w,y:p.y*sy*100/h},ring))&&strips.length<4){
+      strips.push(queue.slice(0,end));
+    }
     if(!ring||hits<end*.55||overlap>end*.09||touch<end*.025)continue;
     const reduced=smooth(ring,w,h);
     // Decline shapes containing a substantial unpainted hole. Never
@@ -128,6 +213,7 @@ export function traceShadedRoofs(raster:SheetPixels,lines:PlanAnalysis['lines'],
     if(slopes.length<3||!slopes.some(p=>slopes.some(q=>Math.abs(p.x-q.x)+Math.abs(p.y-q.y)>1)))continue;
     result.push(poly);
   }
+  if(result.length&&result.length<=16)for(const ids of strips)result.push(...drainStrips(raster,step,w,h,ids,floor));
   return result;
 }
 

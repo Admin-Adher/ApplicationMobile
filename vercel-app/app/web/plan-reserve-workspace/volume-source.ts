@@ -1,3 +1,4 @@
+import {glazingTips} from './volume-glazing-tips';
 import {recoverTerraces} from './volume-recess-terrace';
 import {detailFrame,detailRegistration} from './volume-detail-registration';
 import {sideBoundaries} from './volume-side-boundaries';
@@ -399,7 +400,7 @@ export async function sheetGeometry(
     const finish=(input:VolumeLevel,checks:readonly string[])=>{
       const furnished=furnish(input);
       if(analysis.partial||checks.some(k=>['slab','wall','glazing','door','stairs','outline','evidence'].includes(k)))return furnished;
-      return recoverTerraces(pixels,sideBoundaries(pixels,furnished),analysis.interiors);
+      return glazingTips(pixels,recoverTerraces(pixels,sideBoundaries(pixels,furnished),analysis.interiors));
     };
     level={...finish(result.level,watch),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
