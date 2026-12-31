@@ -74,7 +74,11 @@ export function finishFrame(points:Point[],sine:number){
     if(len>span*1.000001){span=len;cos=x/len;sin=y/len;}
   }
   if(!(span>0&&Number.isFinite(span)))return;
-  let left=0,right=0,top=0,bottom=0;
+  return frameBounds(points,sine,{origin:a,cos,sin});
+}
+
+function frameBounds(points:Point[],sine:number,{origin:a,cos,sin}:ProjectedFloor['finishAxis']){
+  let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
   for(const p of points){
     const x=p.x-a.x,y=(p.y-a.y)/sine;
     const u=x*cos+y*sin,v=y*cos-x*sin;
@@ -90,16 +94,19 @@ export function paintFinishes(ctx:CanvasRenderingContext2D,f:ProjectedFloor,
   rings:(paths:Point[][])=>Path2D,moving:boolean,blue:boolean){
   if(!f.footprints.length)return;
   const sine=Math.sin(f.tilt),pitch=f.finishUnit*2.4;
-  for(const {points:contour,finishPoints,finish} of f.rooms){
-    const points=finishPoints??contour;
-    if(!finish)continue;
-    const style=finishes[finish],shape=rings([points]);
+  // A single non-zero path and grid for all wet areas. Coincident
+  // edges cancel at doorways, so no anti-aliased hairline or phase jump
+  // appears between the bathroom, the WC and the shower. Disjoint paths
+  // remain disjoint, including technical gaps between two rooms.
+  const baths:Point[][]=[];
+  const paint=(paths:Point[][],finish:Finish)=>{
+    const style=finishes[finish],shape=rings(paths);
     ctx.save();
     if(blue)ctx.globalAlpha=.6;
     ctx.fillStyle=style.color;
     ctx.fill(shape);
     if(!moving&&pitch*sine/style.rows>=3.5&&Number.isFinite(pitch)){
-      const frame=finishFrame(points,sine);
+      const frame=finish==='bath'?frameBounds(paths.flat(),sine,f.finishAxis):finishFrame(paths[0],sine);
       const tile=frame&&sample(finish),pattern=tile&&ctx.createPattern(tile,'repeat');
       if(frame&&pattern){
         const {a,cos,sin,left,right,top,bottom}=frame,s=pitch/size;
@@ -110,5 +117,10 @@ export function paintFinishes(ctx:CanvasRenderingContext2D,f:ProjectedFloor,
       }
     }
     ctx.restore();
+  };
+  for(const {points,finishPoints,finish} of f.rooms){
+    if(finish==='bath')baths.push(finishPoints??points);
+    else if(finish)paint([finishPoints??points],finish);
   }
+  if(baths.length)paint(baths,'bath');
 }

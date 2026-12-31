@@ -933,10 +933,10 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   const furniture=fittingRenderer({width,height,rise,sine,unit,blue,detail,panel,strip,quadAt,subQuad,serviceModule});
   const shower=showerRenderer({sine,unit,rise,blue,detail,quadAt,subQuad,face,panel});
-  const fitting=(kind:Parameters<typeof furniture>[0],q:Point[],floor?:Point[],backing?:[number,number],cabinet?:Point[])=>{
+  const fitting=(kind:Parameters<typeof furniture>[0],q:Point[],floor?:Point[],backing?:[number,number],cabinet?:Point[],sharedFloor=false)=>{
     if(q.length===4&&q.every(p=>Number.isFinite(p.x+p.y))){
       if(kind==='wcBowl'||kind==='washBasin')return fixture(q,kind==='wcBowl'?'toilets':'basins');
-      if(kind==='shower')return shower(q,floor,backing);
+      if(kind==='shower')return shower(q,floor,backing,sharedFloor);
       if(kind==='closetBay')return wardrobe([q[2],q[3],q[0],q[1]],'wardrobes',[],true);
       if(kind==='bidetBowl')return fixture(q,'bidets');
       if(kind==='bathTub')return fixture(q,'baths',{u:.86,v:.72},false,false,true);
@@ -1281,7 +1281,11 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const q of f.recycling??[])mesh.recyclingUnit(q.map(screen));
       for(const q of f.equipment??[])mesh.serviceModule(q.map(screen),false);
       for(const q of f.racks??[])mesh.serviceModule(q.map(screen),true);
-      for(const q of fittings??[])mesh.fitting(q.kind,q.ring.map(screen),q.showerFloor?.map(screen),q.showerBacking,q.cabinet?.map(screen));
+      for(const q of fittings??[]){
+        const shared=showFinishes&&q.kind==='shower'&&f.rooms.some(r=>r.finish==='bath'&&
+          q.ring.every(p=>insideRoom(p,r.finishPoints??r.points)));
+        mesh.fitting(q.kind,q.ring.map(screen),q.showerFloor?.map(screen),q.showerBacking,q.cabinet?.map(screen),shared);
+      }
       if(!cutaway)for(const {a,b,square} of f.posts)mesh.post(screen(a),screen(b),gauge*scale,square);
       if(cutaway)for(const {a,b} of [...f.sliders,...f.posts])mesh.strip(screen(a),screen(b),gauge*scale*.72,0,.12);
       else for(const {a,b,panels} of f.sliders)mesh.slider(screen(a),screen(b),gauge*scale,panels);

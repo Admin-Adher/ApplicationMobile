@@ -1,3 +1,4 @@
+import {finishEdges} from './volume-finish-edges';
 import {roomFinish} from './volume-room-finish';
 import type {Fitting} from './volume-fittings';
 import type { CeilingMark, SheetPurpose } from './volume-sheet-purpose';
@@ -344,6 +345,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   // room polygon. Do not spread bedroom parquet across its wet fixtures.
   const wet=[...level.basins??[],...level.baths??[],...level.toilets??[],...level.bidets??[],
     ...(level.fittings??[]).filter(f=>['vanitySingle','vanityRight','vanityDouble','wcBowl','shower','washBasin','bathTub','bidetBowl'].includes(f.kind)).map(f=>f.ring)];
+  const outline=finishEdges(level);
   const rooms=accepted.map(r=>{
     if(!footprints.length)r.finish=undefined;
     if(r.finish==='bedroom'){
@@ -351,6 +353,14 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
       if(!paint||wet.some(q=>q.length===4&&q.every(onSheet)&&
         insideRoom({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2},paint)))r.finish=undefined;
       else if(paint!==r.points)r.finishPoints=paint.map(world);
+    }
+    if(r.finish&&!r.finishPoints){
+      const outlinePoints=outline(r.points);
+      const shape=outlinePoints!==r.points&&checkedRing(outlinePoints);
+      if(shape&&shape.area>=r.area*.85&&shape.area<=r.area*2){
+        const test={...r,...shape,box:boxOf(shape.points)};
+        if(!accepted.some(o=>o!==r&&overlaps(test,o)))r.finishPoints=shape.points.map(world);
+      }
     }
     return {...r,points:r.points.map(world)};
   });
@@ -701,7 +711,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
     ].map(project) : undefined;
     const reference=texture ? guides : undefined;
-    return {id:floor.id,...(ceilingMarks?{ceilingMarks}:{}),...(floor.elevation?{elevation:floor.elevation}:{}),label:floor.label,guides,rooms,finishUnit,footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,walkways,squareTables:floor.squareTables.map(q=>q.map(project)),kitchens,islands:kitchens.map(k=>k.top),chairs,slattedSeating:floor.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,fittings,equipment,racks,recycling,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,markers,rise,nominalRise,stairFactor,edge,texture,reference,tilt,
+    return {id:floor.id,...(ceilingMarks?{ceilingMarks}:{}),...(floor.elevation?{elevation:floor.elevation}:{}),label:floor.label,guides,rooms,finishUnit,finishAxis:{origin:project({x:0,y:0}),cos:view.cos,sin:view.sin},footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,walkways,squareTables:floor.squareTables.map(q=>q.map(project)),kitchens,islands:kitchens.map(k=>k.top),chairs,slattedSeating:floor.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,fittings,equipment,racks,recycling,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,markers,rise,nominalRise,stairFactor,edge,texture,reference,tilt,
       structural:floor.structural,active:floor.id===activeId};
   });
 }
