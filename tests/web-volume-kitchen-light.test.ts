@@ -30,13 +30,16 @@ function sample(mirror:boolean,tilt:number,yaw:number,equipped:boolean,blue=fals
 
 describe('Kitchen island cutaway',()=>{
   it('renders one central drain in a single bowl and two drains in a double bowl',()=>{
-    const single=sample(false,1.42,0,false,false,true,2.7,true);
-    const double=sample(false,1.42,0,false,false,true);
-    for(const x of [3.23,3.67]){
-      expect(single(x,.36,.87,0)).toBeLessThan(160);
-      expect(double(x,.36,.87,0)).toBeGreaterThan(190);
+    // Look past the spout so that it cannot hide the central drain.
+    for(const mirror of [false,true]){
+      const single=sample(mirror,1.32,-Math.PI/3,false,false,true,2.7,true);
+      const double=sample(mirror,1.32,-Math.PI/3,false,false,true);
+      for(const x of [3.234,3.666]){
+        expect(single(x,.36,.87,0)).toBeLessThan(160);
+        expect(double(x,.36,.87,0)).toBeGreaterThan(190);
+      }
+      expect(single(3.45,.36,.87,0)).toBeGreaterThan(190);
     }
-    expect(single(3.45,.36,.87,0)).toBeGreaterThan(190);
   });
   for(const mirror of [false,true]){
     it('keeps the dining end open and the slab at counter height, mirrored '+mirror,()=>{
@@ -48,7 +51,14 @@ describe('Kitchen island cutaway',()=>{
         expect(read(.66,0,.89)).toBe(255);
         expect(read(.66,0,.93)).toBe(0);
         expect(read(3,.6,.35)).toBe(255);
-        expect(read(3.45,.59,1.12)).toBe(255);
+        // The double bowl has an offset post and a spout over the first well.
+        expect(read(3.351,.598,1.12)).toBe(255);
+        expect(read(3.261,.36,1.17)).toBe(255);
+        expect(read(3.45,.598,1.12)).toBe(0);
+        const single=sample(mirror,.16,0,true,false,true,ceiling,true);
+        expect(single(3.45,.598,1.12)).toBe(255);
+        expect(single(3.45,.36,1.17)).toBe(255);
+        expect(single(3.351,.598,1.12)).toBe(0);
       }
     });
     it('shows two wells and only the supplied hob and stools, mirrored '+mirror,()=>{
@@ -59,7 +69,7 @@ describe('Kitchen island cutaway',()=>{
           expect(read(x,y,.65)).toBe(255);
           expect(bare(x,y,.65)).toBe(0);
         }
-        for(const x of [3.23,3.67]){
+        for(const x of [3.18,3.72]){
           expect(read(x,.28,.865,0)).toBeLessThan(160);
           expect(bare(x,.28,.865,0)).toBeLessThan(160);
         }

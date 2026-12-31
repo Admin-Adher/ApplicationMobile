@@ -54,7 +54,7 @@ export function cornerLounge(sheet:SheetPixels,footprints:Point[][],onSlab:(p:Po
   if(!Number.isInteger(w)||!Number.isInteger(h)||Math.min(w,h)<64||Math.max(w,h)>2400||
     w*h>4_000_000||w*h!==pixels.length||!footprints.length||footprints.length>128||
     footprints.reduce((n,r)=>n+r.length,0)>4096||footprints.some(r=>r.length<3||!r.every(valid))||
-    sliders.length>80||sliders.some(l=>!valid(l.a)||!valid(l.b)))return {sofas,lowTables,consoles,armchairs};
+    sliders.length>80||sliders.some(l=>!valid(l.a)||!valid(l.b)))return {sofas,lowTables,consoles,...(armchairs.length?{armchairs}:{})};
   for(const {x,y,length:L,angle,thickness} of narrowStrips(sheet,footprints)){
     if(sofas.length>=32)break;
     const c=L*Math.cos(angle),s=L*Math.sin(angle);
@@ -183,5 +183,5 @@ export function cornerLounge(sheet:SheetPixels,footprints:Point[][],onSlab:(p:Po
       armchairs.push(...loungeArmchairs(sheet,table,allowed));
     }
   }
-  return {sofas,lowTables,consoles,armchairs};
+  return {sofas,lowTables,consoles,...(armchairs.length?{armchairs}:{})};
 }
