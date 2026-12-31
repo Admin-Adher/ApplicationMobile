@@ -23,6 +23,12 @@ describe('Perimeter strips over a registered slab',()=>{
     expect(result.structuralWalls).toBe(upper.structuralWalls);
     expect([lower,upper]).toEqual(copy);
   });
+  it('preserves the join when the same edge is a terrace railing',()=>{
+    const {lower,upper}=sample();
+    const pt=(x:number,y:number)=>({x,y});
+    const edge={...upper,structuralWalls:[],rails:[{a:pt(60,12),b:pt(60,76)}]};
+    expect(roofReturns(lower,edge).roofPatches).toEqual(roofReturns(lower,upper).roofPatches);
+  });
   it('declines a passage, stair, adjoining roof, unsupported edge or different scale',()=>{
     const {lower,upper,pt,rect}=sample();
     for(const override of [{passages:[{a:pt(58,38),b:pt(64,39)}]},{stairs:[rect(59,38,61,40)]},

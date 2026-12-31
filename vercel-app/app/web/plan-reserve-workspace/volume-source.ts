@@ -1,3 +1,4 @@
+import {paperOverlay,planCaption} from './volume-paper-overlay';
 import {slabDimensions} from './volume-slab-dimensions';
 import {wingReturns} from './volume-wing-returns';
 import {landingEdge} from './volume-landing-edge';
@@ -66,6 +67,7 @@ export type SheetGeometry = {
   study?:()=>{sheet:import('../../../../lib/copilot/plan-extract-raster').SheetPixels;rooms:PlanFeature[]};
   withChecks?:(kinds:import('./volume-learning').Category[])=>VolumeLevel;
   axes: Axis[];
+  planRatio?: number;
   sections?: ReturnType<typeof sectionFrame>;
   detail?: ReturnType<typeof detailFrame>;
   // Keep the original measured lines independent from small corner joins.
@@ -180,6 +182,19 @@ export function combineLevels(base: SheetGeometry, extra?: SheetGeometry): Volum
   if (!extra || !base.assetId || !extra.assetId || base.assetId === extra.assetId) return current;
   const a = floorNumber(base.level.label), b = floorNumber(extra.level.label);
   if (a === undefined || b === undefined || Math.abs(a-b) !== 1) return current;
+  const left=base.level.metersPerWidth,right=extra.level.metersPerWidth;
+  const conflict=left&&right&&Math.abs(left/right-1)>.001;
+  if(conflict){
+    const shift=paperOverlay(base,extra,gridRegistration(base,extra));
+    if(!shift)return current;
+    // Uncalibrated copies are confined to this visual comparison. Never
+    // pair stairs or propagate elevations across conflicting calibrations.
+    const relative=(level:VolumeLevel)=>({...level,metersPerWidth:undefined,printScale:undefined,
+      elevation:undefined,ceilingMeters:undefined,floorToFloorMeters:undefined,cover:undefined});
+    const first=relative(base.level),second={...relative(extra.level),offset:shift};
+    const [below,above]=a<b?[first,second]:[second,first];
+    return [below,supportedRoofs(below,above)];
+  }
   const offset = sheetOffset(base,extra);
   if (!offset) {
     // A detail is eligible only with independent printed and structural
@@ -431,7 +446,7 @@ export async function sheetGeometry(
     level.quality={report:{checked:0,repaired:0,remaining:1,issues:[{kind:'evidence',status:'review',count:1}]}};
   }
   return {
-    assetId, axes, detail:axes.length?detailFrame(analysis):undefined, sections:axes.length?undefined:sectionFrame(analysis,raster), registrationWalls, withChecks, study, uncertain: !!level.quality?.report.remaining || rooms.length!==candidates.length || !!analysis.partial || candidates.some(f=>f.candidate) || structure!==candidates ||
+    assetId, axes, planRatio:axes.length?planCaption(analysis):undefined, detail:axes.length?detailFrame(analysis):undefined, sections:axes.length?undefined:sectionFrame(analysis,raster), registrationWalls, withChecks, study, uncertain: !!level.quality?.report.remaining || rooms.length!==candidates.length || !!analysis.partial || candidates.some(f=>f.candidate) || structure!==candidates ||
       features.some(f => f.kind === 'room' && !f.polygon?.length),
     level,
   };

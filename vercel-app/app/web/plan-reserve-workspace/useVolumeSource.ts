@@ -497,6 +497,10 @@ export function useVolumeSource(input:VolumeInput,launch?:VolumeLaunch) {
       t('Repères communs insuffisants pour superposer les niveaux.',
         'Insufficient common reference points to align levels.',
         'No hay suficientes referencias comunes para alinear las plantas.') :
+    levels.length>1&&extra&&base.level.metersPerWidth&&extra.level.metersPerWidth&&
+      levels.every(l=>!l.metersPerWidth) ? t('Superposition visuelle par les axes. Étalonnages différents, sans valeur de métré.',
+        'Visual grid overlay only. Different calibrations. Do not use for measurements.',
+        'Superposición visual por ejes. Escalas de medición distintas. No usar para medir.') :
     base.uncertain || (levels.length > 1 && extra?.uncertain) ? t('Contours partiels ou à vérifier.',
       'Partial or unverified outlines.','Contornos parciales o por verificar.') : undefined;
   return {levels, provisional, loading:primary.loading&&!provisional, progress:primary.loading?progress:undefined, error, warning, retry:() => setAttempt((n:number) => n+1)};
