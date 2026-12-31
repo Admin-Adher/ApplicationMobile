@@ -14,7 +14,7 @@ describe('Illustrative room finishes',()=>{
   it('distinguishes uses but does not colour unknown or untrusted rooms or ceiling sheets',()=>{
     expect(new Set(Object.values(finishes).map(q=>q.color)).size).toBe(7);
     expect(view(level).rooms[0].finish).toBe('kitchen');
-    for(const patch of [{reference:true},{candidate:true},{inferred:true},{learned:true},{label:'Lab'}]){
+    for(const patch of [{reference:'overlay'},{candidate:true},{inferred:true},{learned:true},{label:'Lab'}] as const){
       expect(view({...level,rooms:[{...room,...patch}]}).rooms[0].finish).toBeUndefined();
     }
     for(const l of [{...level,footprints:[]},{...level,purpose:'ceiling' as const}]){
