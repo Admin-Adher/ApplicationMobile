@@ -337,7 +337,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     strip(a,b,gauge,.91,1);
     const length=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
     const post=Math.min(.09,Math.max(1,gauge*.15)/length);
-    const count=panels===4||panels===5||panels===6?panels:3;
+    const count=panels===2||panels===4||panels===5||panels===6?panels:3;
     for(let i=0;i<=count;i++){
       const t=i/count;
       strip(along(Math.max(0,t-post*.6)),along(Math.min(1,t+post*.6)),gauge*.62,.045,.9,frame,frame);
@@ -647,7 +647,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   // Illustrative heights in metres. Only the outlines supplied by the
   // detector carry equipment or seats. Keep the dining end clear below.
-  function kitchen({top,sink,hob,seats,single}:Kitchen){
+  function kitchen({top,sink,hob,hobStyle,seats,single}:Kitchen){
     const points=[...top,...seats.flat()];
     if(points.every(p=>p.x<0)||points.every(p=>p.x>width)||
        points.every(p=>p.y<0)||points.every(p=>p.y>height+rise))return;
@@ -707,16 +707,31 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       const glass:RGB=blue?[48,70,111]:[55,61,64];
       box(hob,.90,.915,steel,silver);
       box(subQuad(hob,.02,.03,.98,.97),.915,.92,glass);
-      if(fine){
-        const grate:RGB=blue?[82,107,152]:[89,96,98];
-        for(let i=1;i<=9;i++)box(subQuad(hob,.02,i/10-.014,.98,i/10+.014),.92,.926,grate);
-        for(const x of [.34,.66])box(subQuad(hob,x-.006,.04,x+.006,.96),.92,.93,steel);
-      }
-      const ratio=Math.min(2.4,span(hob[0],hob[1])/span(hob[0],hob[3]));
-      for(const [x,y,r] of [[.18,.28,.086],[.18,.72,.093],[.5,.5,.122],[.82,.28,.093],[.82,.72,.086]]){
-        face(disc(hob,x,y,r,r*ratio,.934),silver,1,true);
-        face(disc(hob,x,y,r*.79,r*ratio*.79,.94),glass,1,true);
-        if(fine)face(disc(hob,x,y,r*.48,r*ratio*.48,.942),steel,1,true);
+      if(hobStyle==='outlined'){
+        // A separate inset and four fine diagonals, without making
+        // assumptions about fuel, controls or individual burners.
+        const rim=subQuad(hob,.028,.044,.972,.956);
+        const centre=subQuad(hob,.33,.29,.67,.71);
+        for(let i=0;i<4;i++){
+          const j=(i+1)%4;
+          face([rim[i],rim[j],centre[j],centre[i]].map(p=>lift(p,.924)),
+            glass,[1.12,1.04,.92,.99][i],true);
+          if(fine)strip(rim[i],centre[i],Math.min(.9,span(hob[0],hob[1])*.009),.924*m,.926*m,steel,steel);
+        }
+        box(centre,.924,.928,steel);
+        box(subQuad(centre,.025,.04,.975,.96),.928,.93,glass);
+      }else{
+        if(fine){
+          const grate:RGB=blue?[82,107,152]:[89,96,98];
+          for(let i=1;i<=9;i++)box(subQuad(hob,.02,i/10-.014,.98,i/10+.014),.92,.926,grate);
+          for(const x of [.34,.66])box(subQuad(hob,x-.006,.04,x+.006,.96),.92,.93,steel);
+        }
+        const ratio=Math.min(2.4,span(hob[0],hob[1])/span(hob[0],hob[3]));
+        for(const [x,y,r] of [[.18,.28,.086],[.18,.72,.093],[.5,.5,.122],[.82,.28,.093],[.82,.72,.086]]){
+          face(disc(hob,x,y,r,r*ratio,.934),silver,1,true);
+          face(disc(hob,x,y,r*.79,r*ratio*.79,.94),glass,1,true);
+          if(fine)face(disc(hob,x,y,r*.48,r*ratio*.48,.942),steel,1,true);
+        }
       }
     }
     for(const q of seats){
@@ -1196,8 +1211,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
           [q[2],q[3]].some(r=>r.x===p.x&&r.y===p.y)):undefined;
         mesh.vanity(q.map(screen),false,fitted,deck?.map(screen),f.serviceCounters.includes(q));
       }
-      for(const {top,sink,hob,seats,single} of f.kitchens??[]){
-        mesh.kitchen({single,top:top.map(screen),sink:sink.map(screen),hob:hob?.map(screen),seats:seats.map(q=>q.map(screen))});
+      for(const {top,sink,hob,hobStyle,seats,single} of f.kitchens??[]){
+        mesh.kitchen({single,hobStyle,top:top.map(screen),sink:sink.map(screen),hob:hob?.map(screen),seats:seats.map(q=>q.map(screen))});
       }
       for(const q of f.serviceCabinets)mesh.vanity(q.map(screen),true);
       for(const q of f.serviceSinks)mesh.fixture(q.map(screen),'serviceSinks');

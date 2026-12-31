@@ -41,7 +41,7 @@ function atFacade(gap:Segment,rings:Point[][],reach:number) {
 // Check the ink in the drawing itself. A bare interruption, a door swing,
 // a single axis or a continuous shaded wall is insufficient. Look for two
 // parallel frame strokes with a light channel at the same sample columns.
-function frame(raster:SheetPixels,gap:Segment,extent:number) {
+function frame(raster:SheetPixels,gap:Segment,extent:number,protectOnly:boolean) {
   const {width:w,height:h,pixels}=raster;
   const {a,axis:d,length}=gap;
   const radius=Math.max(6,Math.round(extent*.005));
@@ -53,19 +53,26 @@ function frame(raster:SheetPixels,gap:Segment,extent:number) {
   }
   // Both ends must terminate on heavy wall ink, independently of the
   // vector trace. Do not infer openings from rails without real jambs.
+  let solid=0;
   for (const side of [-1,1]) {
     let strong=0;
     for (let i=1;i<=4;i++) {
-      let previous=false;
+      let previous=false,core=0,adjacent=false;
       for (let n=-2;n<=2;n++) {
         const value=light(side===1?length+i:-i,n);
         const ink=value>=0 && value<160;
-        if (ink && previous) {strong++; break;}
+        if (ink && previous) adjacent=true;
+        if (value>=0 && value<110) core++;
         previous=ink;
       }
+      if(adjacent)strong++;
+      if(adjacent&&core>=2)solid++;
     }
     if (strong<3) return false;
   }
+  // A single antialiased dimension line can look two pixels thick
+  // along its whole length. Require a dark core at the actual supports.
+  if(!protectOnly&&solid<2)return false;
   const samples=Math.min(96,Math.floor(length)-3), profiles:Uint8Array[]=[];
   for (let n=-radius;n<=radius;n++) {
     const profile=new Uint8Array(samples);
@@ -79,7 +86,11 @@ function frame(raster:SheetPixels,gap:Segment,extent:number) {
   const maxSpacing=Math.min(radius,Math.floor(length*.45));
   for (let left=0;left<profiles.length-2;left++) {
     for (let right=left+2;right<profiles.length && right-left<=maxSpacing;right++) {
-      if (Math.abs((left+right)/2-radius)>Math.max(1.5,radius*.6)) continue;
+      // Pair the lines around the gap, never a remote grid line or
+      // the opposite edge of a room label with the wall itself.
+      const offset=Math.abs((left+right)/2-radius);
+      if (protectOnly ? offset>radius*.6 :
+          left>radius+1 || right<radius-1 || offset>radius*.5) continue;
       for (let seam=left+1;seam<right;seam++) {
         let pairs=0,run=0,longestBreak=0;
         for (let i=0;i<samples;i++) {
@@ -97,7 +108,8 @@ function frame(raster:SheetPixels,gap:Segment,extent:number) {
   return false;
 }
 
-export function traceVolumeOpenings(raster:SheetPixels,walls:WallTrace[],footprints:Point[][]):WallTrace[] {
+export function traceVolumeOpenings(raster:SheetPixels,walls:WallTrace[],footprints:Point[][],
+  mode:'render'|'protect'='render'):WallTrace[] {
   const {width:w,height:h,pixels}=raster, extent=Math.max(w,h);
   if (!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||w<32||h<32||extent>2400||
       w*h>4_000_000||w*h!==pixels.length||walls.length<2||walls.length>480||
@@ -134,7 +146,7 @@ export function traceVolumeOpenings(raster:SheetPixels,walls:WallTrace[],footpri
       return Math.min(gap.length,Math.max(s,t))-Math.max(0,Math.min(s,t))>tolerance*2;
     })) continue;
     if (detected.some(k=>Math.min(distance(k.a,a)+distance(k.b,b),distance(k.a,b)+distance(k.b,a))<=reach)) continue;
-    if (!frame(raster,gap,extent) || !atFacade(gap,rings,reach)) continue;
+    if (!frame(raster,gap,extent,mode==='protect') || !atFacade(gap,rings,reach)) continue;
     detected.push(gap);
     if (detected.length===100) break;
   }

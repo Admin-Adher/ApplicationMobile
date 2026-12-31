@@ -3,7 +3,7 @@ import { insideRoom } from './volume-geometry';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { contours } from './volume-seat-dining';
 
-export type Kitchen={top:Point[];single?:true;hob?:Point[];sink:Point[];seats:Point[][]};
+export type Kitchen={top:Point[];single?:true;hob?:Point[];hobStyle?:'outlined';sink:Point[];seats:Point[][]};
 type Shapes=ReturnType<typeof contours>;
 type Bounds=Parameters<typeof contours>[0];
 
@@ -41,8 +41,7 @@ function grates(sheet:SheetPixels,bounds:Bounds) {
 }
 
 // Check four independent seat contours, including those drawn in grey.
-// This additional seed works when the central appliance is an outline:
-// leave it unclassified rather than projecting a neighbouring cooktop.
+// This additional seed works even if no central appliance is printed.
 function islandsFromSeats(shapes:Shapes){
   const seats=shapes.filter(p=>p.fill>.6&&p.side>4&&p.side<14&&Math.max(p.w,p.h)<2*Math.min(p.w,p.h));
   const seeds=[];
@@ -65,6 +64,41 @@ function islandsFromSeats(shapes:Shapes){
     }
   }
   return seeds;
+}
+
+// Only inspect the centre of a measured, four-seat island with a divided
+// sink. The outlined symbol has two closed frames and four short diagonals.
+// A section line can cross both frames, so ignore the very centre.
+function outlinedHob(
+  mid:number,z:number,len:number,back:number,
+  edge:(vertical:boolean,lo:number,hi:number,begin:number,end:number)=>{pos:number;score:number},
+  ink:(s:number,t:number,threshold:number)=>boolean,
+  rect:(l:number,t:number,r:number,b:number)=>Point[],
+){
+  if(len<17)return;
+  const left=edge(true,mid-.78*len,mid-.42*len,z-.3*len,z+.3*len);
+  const right=edge(true,mid+.42*len,mid+.78*len,z-.3*len,z+.3*len);
+  const span=right.pos-left.pos,cx=(left.pos+right.pos)/2;
+  if(Math.min(left.score,right.score)<26||Math.abs(span/len-1.18)>.1)return;
+  const top=edge(false,back,back+.12*len,left.pos,right.pos);
+  const bottom=edge(false,z+.28*len,z+.45*len,left.pos,right.pos);
+  const depth=bottom.pos-top.pos,cy=(top.pos+bottom.pos)/2;
+  if(Math.min(top.score,bottom.score)<26||Math.abs(depth/span-.63)>.07)return;
+  const hit=(i:number,j:number)=>ink(cx+i*span,cy+j*depth,192);
+  for(const a of [-1,1])for(const b of [-1,1]){
+    let vertical=0,horizontal=0,diagonal=0,clear=0;
+    for(let k=0;k<10;k++){
+      const p=(k+.5)/10,t=.2+.6*p;
+      if([.14,.17,.2].some(i=>hit(i*a,.2*p*b)))vertical++;
+      if([.17,.21,.25].some(j=>hit((.05+.1*p)*a,j*b)))horizontal++;
+      if([-.04,0,.04].some(d=>hit((.17+.33*t)*a,(.21+.29*t+d)*b)))diagonal++;
+      if(!hit((.26+.14*p)*a,.14*p*b))clear++;
+    }
+    if(vertical<7||horizontal<7||diagonal<7||clear<8)return;
+  }
+  // When the back stroke is shared, use its inner face to keep all four
+  // vertices strictly inside the worktop through projection.
+  return rect(left.pos,Math.max(back+.5,top.pos),right.pos,bottom.pos);
 }
 
 export function traceKitchens(sheet:SheetPixels,bounds:Bounds,shapes:Shapes,onSlab:(p:Point)=>boolean){
@@ -117,7 +151,11 @@ export function traceKitchens(sheet:SheetPixels,bounds:Bounds,shapes:Shapes,onSl
     !solid.some(g=>Math.hypot(s.x-g.x,s.y-g.y)<g.length))];
   for(const [index,seed] of candidates.entries()){
     const {x,y,length:L}=seed,cook=index<solid.length;
-    if(centers.some(c=>Math.hypot(c.x-x,c.y-y)<L)||!onSlab(point(x,y)))continue;
+    // Both rows of stools seed the same island. Only replace an ambiguous
+    // reading when the opposite orientation proves the full symbol.
+    const previous=centers.findIndex(c=>Math.hypot(c.x-x,c.y-y)<L);
+    if(previous>=0&&(cook||out[previous].hob||out[previous].seats.length!==4))continue;
+    if(!onSlab(point(x,y)))continue;
     let best=0,found:Kitchen|undefined;
     // Search near the measured bearing. Require the long back and front
     // edges, two ends, a hatched clear worktop and a separate divided sink.
@@ -233,11 +271,16 @@ export function traceKitchens(sheet:SheetPixels,bounds:Bounds,shapes:Shapes,onSl
         if(!cook&&stools.length!==4)continue;
         if(!worktop.every(onSlab)||![-1,0,1].every(d=>onSlab(pt(mid+d*len,z))))continue;
         const sink=rect(center-.49*len,z-.27*len,center+.49*len,z+.27*len);
-        const hob=cook?rect(-.5*len,z-.29*len,.5*len,z+.29*len):undefined;
-        found={top:worktop,sink,hob,seats:stools};best=score;
+        found={top:worktop,sink,hob:cook?rect(-.5*len,z-.29*len,.5*len,z+.29*len):undefined,seats:stools};
+        if(!cook){
+          const hob=outlinedHob(mid,z,len,top.pos,edge,ink,rect);
+          if(hob?.every(p=>onSlab(p)&&insideRoom(p,worktop))){found.hob=hob;found.hobStyle='outlined';}
+        }
+        best=score;
       }
     }
-    if(found){out.push(found);centers.push({x,y});}
+    if(found&&previous<0){out.push(found);centers.push({x,y});}
+    else if(found?.hobStyle==='outlined'){out[previous]=found;centers[previous]={x,y};}
     if(out.length>=24)break;
   }
   return out;
@@ -269,7 +312,7 @@ export function recoverKitchenFloor(sheet:SheetPixels,rings:Point[][],labels:(Po
       const c=pixels[y*w+x];
       return (c&255)+(c>>>8&255)+(c>>>16&255)<=3*226;
     });
-    return !traceKitchens(sheet,bounds,shapes,p=>insideRoom(p,r)).some(k=>k.hob&&k.sink);
+    return !traceKitchens(sheet,bounds,shapes,p=>insideRoom(p,r)).some(k=>k.hob&&!k.hobStyle&&k.sink);
   });
   return kept.length===rings.length?rings:kept;
 }

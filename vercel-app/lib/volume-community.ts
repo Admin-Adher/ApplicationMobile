@@ -72,7 +72,10 @@ const same=(a:Sample,b:Sample)=>a.kind===b.kind&&!compare(a.values,b.values);
 function append(prior:Sample[],next:Sample){
   if(prior.some(s=>same(s,next)))return prior;
   const peers=prior.filter(s=>s.kind===next.kind);
-  const drop=peers.length===2?peers.sort((a,b)=>distance(next.values,b.values)-distance(next.values,a.values))[0]:undefined;
+  // Refresh a similar measurement in place. Otherwise a third view
+  // of a dark grate could evict the only outline symbol on the site.
+  const [near,far]=peers.sort((a,b)=>distance(next.values,a.values)-distance(next.values,b.values));
+  const drop=far?(distance(next.values,near.values)<=tolerance?near:far):undefined;
   return samples([...prior.filter(s=>s!==drop),next])!;
 }
 type Vote={account:string;values:number[]};

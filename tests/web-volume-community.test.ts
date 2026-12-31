@@ -324,3 +324,18 @@ describe('Bounded conditional object updates',()=>{
     expect(JSON.parse(value).entries).toHaveLength(255);
   });
 });
+
+describe('Different drawings of the same appliance',()=>{
+  it('retains the contrasting specimen on refresh in both directions',async()=>{
+    for(const [x,y] of [[24,184],[184,24]]){
+      const db=store();
+      for(const value of [x,y,x+8])await db.run(learn('author','a',shape(value,'cooktops')));
+      const models=(await db.run(read('reader','b'),'other')).models;
+      expect(models).toHaveLength(2);
+      expect(models.map(m=>m.kind)).toEqual(['cooktops','cooktops']);
+      expect(models.some(m=>Math.abs(m.values[0]-y)<=8)).toBe(true);
+      expect(models.some(m=>Math.abs(m.values[0]-x-8)<=8)).toBe(true);
+      expect((await db.run(withdraw('author','a'))).models).toHaveLength(0);
+    }
+  });
+});

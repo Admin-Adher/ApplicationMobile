@@ -113,3 +113,28 @@ describe('Evidence for facade openings',()=>{
     expect(traceVolumeOpenings(raster,[],footprints)).toEqual([]);
   });
 });
+
+describe('Separate facade joints from annotation strokes',()=>{
+  it('rejects a pair of dimension lines even when one has a grey antialiased edge',()=>{
+    const {stroke,raster,get,walls,footprints}=drawing();
+    stroke(70,60,671,1);
+    stroke(70,57,280,1);
+    raster.pixels.fill(0xff939393,61*raster.width+70,61*raster.width+741);
+    expect(traceVolumeOpenings(raster,walls,footprints,'protect')).toHaveLength(1);
+    expect(get()).toEqual([]);
+  });
+  it('does not pair a tag edge or a parallel guide with an unrelated wall face',()=>{
+    const {stroke,supports,get}=drawing();
+    supports();
+    stroke(300,61,50,1);
+    stroke(300,66,50,1);
+    expect(get()).toEqual([]);
+  });
+  it('keeps an off-centre frame with clear jambs and ink on the wall axis',()=>{
+    const {stroke,supports,get}=drawing();
+    supports();
+    stroke(300,60,50,1);
+    stroke(300,64,50,1);
+    expect(get()).toHaveLength(1);
+  });
+});

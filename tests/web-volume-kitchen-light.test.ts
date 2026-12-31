@@ -1,7 +1,7 @@
 import {describe,expect,it} from 'vitest';
 import {lightBuffer} from '../vercel-app/app/web/plan-reserve-workspace/volume-light';
 
-function sample(mirror:boolean,tilt:number,yaw:number,equipped:boolean,blue=false,detail=true,ceiling=2.7,single?:true){
+function sample(mirror:boolean,tilt:number,yaw:number,equipped:boolean,blue=false,detail=true,ceiling=2.7,single?:true,hobStyle?:'outlined'){
   const width=620,height=466,scale=120;
   const point=(x:number,y:number,z=0)=>{
     x=(x-2)*(mirror?-1:1);
@@ -20,7 +20,7 @@ function sample(mirror:boolean,tilt:number,yaw:number,equipped:boolean,blue=fals
   const pixels=new Uint8ClampedArray(width*height*4);
   const unit=scale*Math.cos(tilt);
   const mesh=lightBuffer(width,height,pixels,ceiling*unit,tilt,blue,detail,2.7*unit);
-  mesh.kitchen({single,top:rect(0,0,4,1.2),sink:rect(3,.1,3.9,.63),seats,
+  mesh.kitchen({single,hobStyle,top:rect(0,0,4,1.2),sink:rect(3,.1,3.9,.63),seats,
     hob:equipped?rect(1.55,.1,2.45,.64):undefined});
   return (x:number,y:number,z:number,channel=3)=>{
     const p=point(x,y,z);
@@ -81,4 +81,19 @@ describe('Kitchen island cutaway',()=>{
       }
     });
   }
+});
+
+describe('Cooktop with no printed burner count',()=>{
+  it('keeps the outline panel dark without projecting burner discs, including mirrored views',()=>{
+    for(const mirror of [false,true])for(const detail of [false,true]){
+      const read=sample(mirror,1.36,-.18,true,false,detail,2.7,undefined,'outlined');
+      const bare=sample(mirror,1.36,-.18,false,false,detail);
+      for(const x of [1.73,2,2.27]){
+        expect(read(x,.37,.93,0)).toBeLessThan(95);
+        expect(bare(x,.37,.9,0)).toBeGreaterThan(200);
+      }
+      expect(read(.35,-.29,.65)).toBe(255);
+      expect(read(3.18,.28,.865,0)).toBeLessThan(160);
+    }
+  });
 });

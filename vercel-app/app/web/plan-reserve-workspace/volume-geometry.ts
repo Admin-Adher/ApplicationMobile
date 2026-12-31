@@ -322,7 +322,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     const [top]=outdoor([item.top]),[sink]=outdoor([item.sink]);
     if(!top||!sink||!sink.every(p=>insideRoom(p,top)))continue;
     const hob=outdoor(item.hob?[item.hob]:[]).find(q=>q.every(p=>insideRoom(p,top)));
-    kitchens.push({top,sink,hob,single:item.single,seats:outdoor(item.seats,4)});
+    kitchens.push({top,sink,hob,hobStyle:hob?item.hobStyle:undefined,single:item.single,seats:outdoor(item.seats,4)});
   }
   const chairs=outdoor(level.chairs,160),coffeeTables=outdoor(level.coffeeTables);
   const walkways=outdoor(level.walkways,16);
@@ -555,7 +555,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const serviceCounters=floor.serviceCounters.map(q=>q.map(project)),serviceSinks=floor.serviceSinks.map(q=>q.map(project)),
       serviceCabinets=floor.serviceCabinets.map(q=>q.map(project)),wardrobes=(floor.wardrobes??[]).map(q=>q.map(project));
     const baths=floor.baths.map(q=>q.map(project)),basins=floor.basins.map(q=>q.map(project)),toilets=floor.toilets.map(q=>q.map(project)),bidets=floor.bidets.map(q=>q.map(project));
-    const kitchens=floor.kitchens.map(k=>({single:k.single,top:k.top.map(project),sink:k.sink.map(project),
+    const kitchens=floor.kitchens.map(k=>({single:k.single,hobStyle:k.hobStyle,top:k.top.map(project),sink:k.sink.map(project),
       hob:k.hob?.map(project),seats:k.seats.map(q=>q.map(project))}));
     const chairs=floor.chairs.map(r=>r.map(project)),coffeeTables=floor.coffeeTables.map(r=>r.map(project));
     const walkways=floor.walkways?.map(r=>r.map(project));
