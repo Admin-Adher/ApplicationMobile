@@ -20,13 +20,15 @@ export function showerRenderer({sine,unit,rise,blue,detail,quadAt,subQuad,face,p
   const chrome:RGB=blue?[159,183,224]:[165,184,190],light:RGB=blue?[217,233,251]:[228,236,237];
   const shadow:RGB=blue?[69,104,161]:[71,95,104],joint:RGB=blue?[159,184,215]:[164,180,180];
   const m=Math.min(unit,.975/2.16);
-  return function shower(q:Point[],floor?:Point[],backing?:[number,number]){
+  return function shower(q:Point[],floor?:Point[],backing?:[number,number],sharedFloor=false){
     const w=span(q[0],q[1]),h=span(q[0],q[3]),g=Math.min(w,h);
     if(!(g>.01&&sine>.001&&m>0&&Number.isFinite(w+h)))return;
     const fine=detail&&g>20;
     // Flush tile inside the verified room contour. No curb, invented
     // opening, drain position or extra glass across the entrance.
-    if(floor?.length===4&&floor.every(p=>Number.isFinite(p.x+p.y))){
+    // Do not cover the continuous room tile with an independent tray.
+    // Keep the measured floor for positioning the vertical lining.
+    if(!sharedFloor&&floor?.length===4&&floor.every(p=>Number.isFinite(p.x+p.y))){
       const a=span(floor[0],floor[1]),b=span(floor[0],floor[3]);
       const n=fine?Math.max(1,Math.min(8,Math.round(a/g))):1;
       const k=fine?Math.max(1,Math.min(8,Math.round(b/g))):1;
