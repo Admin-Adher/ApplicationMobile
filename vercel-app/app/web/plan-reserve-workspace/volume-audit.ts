@@ -12,6 +12,7 @@ import { deckSeats } from './volume-deck-seats';
 import { terraceArmchairs } from './volume-seating';
 import { deskReturns } from './volume-desk-returns';
 import { bayCabinets } from './volume-bay-cabinets';
+import { hatchedCases } from './volume-hatched-cases';
 import { bedsideFurniture } from './volume-bedside';
 import { bedroomExtras } from './volume-bedroom-extras';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
@@ -1088,7 +1089,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
   // settled. Never close a doorway or cut a wall to fit a guessed symbol.
   if(!options?.conservative&&!final.flags.size&&final.level.structuralWalls&&final.level.beds?.length&&
      !['wall','door','stairs','glazing','slab','sanitary','furniture','evidence'].some(k=>watch.has(k as Kind))){
-    type Item='nightstands'|'consoles'|'bayCabinets'|'benches'|'tables'|'armchairs'|'chairs'|'loungers';
+    type Item='wardrobes'|'nightstands'|'consoles'|'bayCabinets'|'benches'|'tables'|'armchairs'|'chairs'|'loungers';
     const accept=(groups:Partial<Record<Item,Point[][]>>,walls=final.level.structuralWalls!)=>{
       const source=final.level;
       if(!walls.length||walls.length>512||walls.some(l=>!valid(l.a)||!valid(l.b)||dist(l.a,l.b)===0))return;
@@ -1145,6 +1146,10 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
     if(!final.level.consoles?.length){
       const confirmed=roundTables.filter(q=>final.level.tables?.includes(q));
       accept({consoles:[...consoles,...deskReturns(sheet,confirmed)]});
+    }
+    for(const match of hatchedCases(sheet,final.level)){
+      const walls=final.level.structuralWalls!.flatMap(l=>l===match.replace?match.with:[l]);
+      accept({[match.kind]:[match.piece]},walls);
     }
   }
   // Check late joins on the final furniture layout. Nothing here edits

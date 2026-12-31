@@ -10,7 +10,7 @@ const valid=(p:Point)=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.
 // Work in the door frame, with y pointing to the glazing. A built-in case
 // has two long rails and end caps. Do not treat a uniform fill or a grille
 // as furniture. Its strokes must cross several cuts at a common inclination.
-function hatch(ink:Ink,box:Case,rail?:number){
+export function hatch(ink:Ink,box:Case,rail?:number){
   const {back,front,start,end}=box;
   let xx=0,yy=0,xy=0,good=0,cuts=0;
   for(let i=0;i<12;i++){
@@ -31,7 +31,7 @@ function hatch(ink:Ink,box:Case,rail?:number){
   return cuts>=4&&good>=cuts*.55&&Math.abs(xy)>.28*Math.sqrt(xx*yy)?Math.sign(xy):0;
 }
 
-function ridge(lo:number,hi:number,sample:(pos:number,f:number)=>number){
+export function ridge(lo:number,hi:number,sample:(pos:number,f:number)=>number){
   let best=0,pos:number|undefined;
   for(let i=lo;i<=hi;i+=.25){
     let score=0,marks=0;

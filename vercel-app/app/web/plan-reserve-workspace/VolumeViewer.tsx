@@ -585,10 +585,10 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
                 return sum+p.x*q.y-p.y*q.x;
               },0)>0).length}</b>
             </span>}
-            {(lang==='fr'?['Baies coulissantes','Lits','Volées d’escalier','Poteaux','Banquettes de terrasse','Tables','Terrasses délimitées','Chaises','Tables de terrasse','Canapés','Fauteuils','Tables basses','Guéridons','Tapis']:
-              lang==='es'?['Correderas','Camas','Tramos de escalera','Pilares','Asientos de terraza','Mesas','Terrazas delimitadas','Sillas','Mesas de terraza','Sofás','Sillones','Mesas de centro','Mesas auxiliares','Alfombras']:
-              ['Sliding doors','Beds','Stair flights','Posts','Terrace seats','Tables','Outlined terraces','Chairs','Patio tables','Sofas','Armchairs','Coffee tables','Side tables','Rugs']).map((name,i)=>{
-                const count=[current.sliders,current.beds,current.stairs,current.posts,current.loungers,current.tables,current.decks,current.chairs,current.coffeeTables,current.sofas,current.armchairs,current.lowTables,current.sideTables,current.rugs][i].length;
+            {(lang==='fr'?['Baies coulissantes','Lits','Volées d’escalier','Poteaux','Banquettes de terrasse','Tables','Terrasses délimitées','Chaises','Tables de terrasse','Canapés','Fauteuils','Tables basses','Guéridons','Tapis','Armoires','Meubles longs','Rangements près des baies']:
+              lang==='es'?['Correderas','Camas','Tramos de escalera','Pilares','Asientos de terraza','Mesas','Terrazas delimitadas','Sillas','Mesas de terraza','Sofás','Sillones','Mesas de centro','Mesas auxiliares','Alfombras','Armarios','Muebles alargados','Muebles junto al ventanal']:
+              ['Sliding doors','Beds','Stair flights','Posts','Terrace seats','Tables','Outlined terraces','Chairs','Patio tables','Sofas','Armchairs','Coffee tables','Side tables','Rugs','Wardrobes','Long cabinets','Window-side cabinets']).map((name,i)=>{
+                const count=[current.sliders,current.beds,current.stairs,current.posts,current.loungers,current.tables,current.decks,current.chairs,current.coffeeTables,current.sofas,current.armchairs,current.lowTables,current.sideTables,current.rugs,current.wardrobes,current.consoles,current.bayCabinets][i].length;
                 if(!count)return null;
                 return <span key={name}>{name}<b>{count}</b></span>;
               })}
