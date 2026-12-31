@@ -1,3 +1,9 @@
+import {slabDimensions} from './volume-slab-dimensions';
+import {wingReturns} from './volume-wing-returns';
+import {landingEdge} from './volume-landing-edge';
+import {outsideLanding} from './volume-outside-landing';
+import {roofReturns} from './volume-roof-returns';
+import {terraceFronts} from './volume-terrace-fronts';
 import {glazingTips} from './volume-glazing-tips';
 import {recoverTerraces} from './volume-recess-terrace';
 import {detailFrame,detailRegistration} from './volume-detail-registration';
@@ -185,7 +191,7 @@ export function combineLevels(base: SheetGeometry, extra?: SheetGeometry): Volum
   const next = {...extra.level,offset};
   const [lower,upper]=a<b ? [base.level,next] : [next,base.level];
   const matched=corroboratedCover(lower,upper);
-  const aligned=supportedRoofs(lower,upper);
+  const aligned=roofReturns(lower,supportedRoofs(lower,upper));
   return [lower, pairStairRuns(lower, matched || !aligned.cover ? aligned : {...aligned,cover:undefined})];
 }
 
@@ -400,7 +406,11 @@ export async function sheetGeometry(
     const finish=(input:VolumeLevel,checks:readonly string[])=>{
       const furnished=furnish(input);
       if(analysis.partial||checks.some(k=>['slab','wall','glazing','door','stairs','outline','evidence'].includes(k)))return furnished;
-      return glazingTips(pixels,recoverTerraces(pixels,sideBoundaries(pixels,furnished),analysis.interiors));
+      const edged=glazingTips(pixels,recoverTerraces(pixels,sideBoundaries(pixels,furnished),analysis.interiors));
+      const left=landingEdge(pixels,edged,analysis.lines);
+      const landings=outsideLanding(pixels,left,analysis.lines);
+      const sides=wingReturns(pixels,slabDimensions(pixels,landings));
+      return terraceFronts(pixels,sides);
     };
     level={...finish(result.level,watch),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
