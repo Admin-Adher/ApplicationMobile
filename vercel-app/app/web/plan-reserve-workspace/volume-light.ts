@@ -1,3 +1,4 @@
+import {bedsideRenderer,bedsideUnits,bedsideRise} from './volume-bedside-mesh';
 import {paintFinishes} from './volume-floor-materials';
 import {defaultCeiling} from './volume-heights';
 import { sofaGroups } from './volume-sofa-groups';
@@ -463,12 +464,8 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     panel(points,0,base,blue?[186,203,225]:[211,199,181],stone);
     panel(points,base,top,stone,stone);
   }
-  function bedsideShelf(q:Point[]){
-    const top=levels?.nightstand??.24*.82;
-    const trim:RGB=blue?[135,159,201]:[132,95,67];
-    panel(q,top-.005,top+.009,trim,trim);
-    panel(subQuad(q,.01,.054,.99,.99),top+.009,top+.011,trim,blue?[205,221,242]:[199,164,128]);
-  }
+  const bedside=bedsideRenderer({sine,rise,blue,detail,width,height,stone,
+    top:bedsideRise({rise,nominalRise,elevation:profile})/rise,quadAt,panel});
   // The footprint comes from the drawing. The shelves and the low work
   // surface are visual conventions and carry no measured elevation.
   function serviceModule(q:Point[],shelf:boolean){
@@ -553,10 +550,11 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const span=(p:Point,q:Point)=>Math.hypot(p.x-q.x,(p.y-q.y)/sine);
     const run=span(a,b),depth=(span(a,d)+span(b,c))*.5;
     if(!(depth>.1&&run>.1&&Math.abs((b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x))>.01))return;
-    const count=single||kind==='nightstands'?1:clamp(Math.round(run/depth),1,10);
+    if(kind==='nightstands')return bedside({ring:points,drawer:.5,span:1});
+    const count=single?1:clamp(Math.round(run/depth),1,10);
     // Both models finish at z=.82, including their top board.
-    const vertical=levels&&kind==='wardrobes'?levels.wardrobe/.82:levels&&kind==='nightstands'?levels.nightstand/.82:
-      kind==='nightstands'?.24:kind==='consoles'?.32:kind==='benches'?.20:kind==='bayCabinets'?.74:1;
+    const vertical=levels&&kind==='wardrobes'?levels.wardrobe/.82:
+      kind==='consoles'?.32:kind==='benches'?.20:kind==='bayCabinets'?.74:1;
     const edge:RGB=blue?[110,136,179]:[132,94,66];
     const oak:RGB=blue?[173,195,228]:[207,167,119];
     const cap:RGB=blue?[198,217,243]:[226,197,158];
@@ -580,8 +578,8 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       plank(.006,.994,.01,.99,.62,.86,oak,blue?[203,218,238]:[221,209,187]);
       return;
     }
-    if(kind==='nightstands'||kind==='consoles'){
-      const cut=kind==='consoles'&&deskCut(points,tables,sine);
+    if(kind==='consoles'){
+      const cut=deskCut(points,tables,sine);
       if(cut){
         // The circular table occupies the break in the fitted front.
         for(const [lo,hi] of [[0,cut.l],[cut.h,1]]){
@@ -594,16 +592,14 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       }
       plank(.026,.974,.14,.95,0,.12,edge,edge);
       plank(.006,.994,.073,.994,.12,.76,edge,oak);
-      const n=kind==='consoles'?Math.max(1,Math.round(count*.62)):1;
+      const n=Math.max(1,Math.round(count*.62));
       for(let j=0;j<n;j++){
         const l=(j+.018)/n,r=(j+.982)/n;
         plank(l,r,.024,.08,.14,.73,oak,oak,j%2?.99:1.04);
         if(detail&&run/n>10)plank(l+.3/n,r-.3/n,.004,.03,.58,.619,pull,cap);
       }
-      if(kind==='consoles'){
-        plank(0,1,0,1,.76,.816,oak,edge);
-        plank(.007,.993,.045,.995,.816,.82,edge,blue?[205,221,242]:[200,166,132]);
-      }else plank(0,1,0,1,.76,.82,oak,blue?[210,224,242]:[218,193,166]);
+      plank(0,1,0,1,.76,.816,oak,edge);
+      plank(.007,.993,.045,.995,.816,.82,edge,blue?[205,221,242]:[200,166,132]);
       return;
     }
     plank(.018,.982,.13,.98,0,.037,edge,edge);
@@ -981,7 +977,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     return furniture(kind,q);
   };
-  return {platform,strip,bedsideShelf,serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
+  return {platform,strip,bedside,serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -1085,6 +1081,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     const blue=scene.length>1&&f.active;
     const {edge,rise}=f;
     const vanities=[...vanityTops(f),...f.insetCounters,...f.serviceCounters];
+    const bedsides=bedsideUnits(f.nightstands??[],f.bedsideShelves);
     const gauge=wallGauge(f.nominalRise??rise,f.tilt);
     const fittings=f.fittings?.map(q=>fittingAtWall(q,f.walls,Math.sin(f.tilt),gauge,scale));
     const thickness=clamp(rise*.105,2,13);
@@ -1221,7 +1218,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         const lounge=[...f.sofas,...f.lowTables].map(r=>inset(r,.85));
         for(const q of fittings??[])lounge.push(...fittingContacts(q,Math.sin(f.tilt),subQuad));
         for(const {top,sink,seats} of f.kitchens??[])lounge.push(inset(seats.length?kitchenBase(top,sink):top,.92));
-        for(const kind of ['wardrobes','nightstands','consoles','bayCabinets','benches'] as const)
+        for(const {ring} of bedsides)lounge.push(subQuad(ring,.045,.19,.955,.954));
+        for(const kind of ['wardrobes','consoles','bayCabinets','benches'] as const)
           for(const cabinet of f[kind]??[])lounge.push(inset(cabinet,.93));
         for(const chair of [...f.armchairs,...f.sideTables])lounge.push(inset(chair,.59));
         ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...vanities.map(r=>inset(r,.8)),
@@ -1308,9 +1306,9 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       // Cabinet detectors store the back first. The mesh models the
       // front first, including its pull and the toe recess underneath.
       const tables=f.tables.map(q=>q.map(screen));
-      for(const kind of ['nightstands','consoles','bayCabinets','benches'] as const)
+      for(const kind of ['consoles','bayCabinets','benches'] as const)
         for(const [a,b,c,d] of f[kind]??[])mesh.wardrobe([d,c,b,a].map(screen),kind,tables);
-      for(const q of f.bedsideShelves??[])mesh.bedsideShelf(q.map(screen));
+      for(const q of bedsides)mesh.bedside({...q,ring:q.ring.map(screen)});
       for(const q of f.bathSurrounds??[])mesh.bathDeck(q.map(screen));
       for(const q of vanities){
         const fitted=f.insetCounters.includes(q);
