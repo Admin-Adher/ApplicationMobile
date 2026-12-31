@@ -1,3 +1,4 @@
+import {serviceFloor} from '../vercel-app/app/web/plan-reserve-workspace/volume-footprint';
 import {describe,expect,it} from 'vitest';
 import {serviceEquipment} from '../vercel-app/app/web/plan-reserve-workspace/volume-service-equipment';
 import {prepareVolumes,projectVolumes,initialCamera} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
@@ -38,5 +39,34 @@ describe('service area layouts',()=>{
     expect(serviceEquipment(sheet,labels,()=>false).racks).toHaveLength(0);
     expect(serviceEquipment(sheet,labels,q=>q[0].x>8).equipment).toHaveLength(5);
     expect(serviceEquipment({...sheet,width:4200},labels,()=>true).equipment).toHaveLength(0);
+  });
+});
+
+describe('equipment within an enclosed service cell',()=>{
+  function cell(){
+    const width=400,height=300,pixels=new Uint32Array(width*height).fill(0xffffffff);
+    const slab=new Uint8Array(width*height);
+    for(let i=40;i<260;i++)slab.fill(1,i*width+20,i*width+380);
+    for(let i=126;i<154;i++)for(let j=186;j<214;j++){
+      slab[i*width+j]=0;
+      if(j%4===0)pixels[i*width+j]=0xffaaaaaa;
+    }
+    const box=(cx:number)=>[{x:cx-1,y:45},{x:cx+1,y:45},{x:cx+1,y:48},{x:cx-1,y:48}];
+    const units=Array.from({length:12},(_,i)=>box(20+i*3));
+    return {sheet:{width,height,pixels},slab,units};
+  }
+  it('requires ink, a unit centre and contact with the known slab',()=>{
+    const {sheet,slab,units}=cell();
+    expect(serviceFloor(sheet,slab,labels,units)).toHaveLength(1);
+    expect(slab[140*sheet.width+200]).toBe(0);
+    expect(serviceFloor(sheet,slab,labels,units.filter((_,i)=>i!==10))).toBeUndefined();
+    expect(serviceFloor(sheet,slab,labels,units.map(q=>q.map(p=>({...p,x:p.x*.5}))))).toBeUndefined();
+    expect(serviceFloor(sheet,new Uint8Array(slab.length),labels,units)).toBeUndefined();
+    sheet.pixels.fill(0xffffffff);
+    expect(serviceFloor(sheet,slab,labels,units)).toBeUndefined();
+  });
+  it('keeps explicitly marked voids open',()=>{
+    const {sheet,slab,units}=cell();
+    expect(serviceFloor(sheet,slab,[...labels,[50,46,'VACÍO']],units)).toBeUndefined();
   });
 });

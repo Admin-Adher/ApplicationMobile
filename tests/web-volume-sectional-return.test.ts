@@ -19,7 +19,7 @@ function drawing(face:number,mode='normal'){
     ...[21,52,83].map(x=>part(x,18,15,12,.78)),part(68,61,40,20),
   ];
   return sectionalCouches({width,height,pixels},[footprint],
-    p=>mode!=='corner cut'||p.x*width/100>55||Math.abs(p.y*height/100-126.5)<60,read);
+    p=>mode!=='corner cut'||p.x*width/100>55||Math.abs(p.y*height/100-126.5)<60,read,()=>true);
 }
 
 describe('Measured sectional return',()=>{

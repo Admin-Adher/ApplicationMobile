@@ -284,7 +284,7 @@ export async function sheetGeometry(
       });
       const cover=traceCover(raster,footprints,stairs);
       const fixtures=traceSanitary(raster,perimeter.footprints);
-      const seating=traceSeating(raster,perimeter.footprints,glass.sliders);
+      const seating=traceSeating(raster,perimeter.footprints,glass.sliders,[...walls,...openings,...passage.thresholds,...gallery.posts,...perimeter.rails]);
       const cleaned=withoutConsoleEdges(structuralWalls,seating.consoles,
         [...openings,...glass.sliders,...passage.thresholds,...perimeter.rails],raster.width,raster.height);
       const background=withoutBoothFronts(cleaned,boothFronts,raster.width,raster.height,

@@ -480,6 +480,24 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       panel(q,h*.96,h,steel,top);
     }
   }
+  function recyclingUnit(q:Point[]){
+    const shell:RGB=blue?[121,150,197]:[114,141,139];
+    const trim:RGB=blue?[195,214,241]:[212,222,215];
+    const dark:RGB=blue?[51,76,108]:[50,72,76];
+    const h=Math.min(.57,unit*1.04);
+    panel(subQuad(q,.055,.06,.945,.94),0,h*.09,dark,dark);
+    panel(subQuad(q,.012,.015,.988,.985),h*.09,h*.92,shell,shell);
+    // Two recessed mouths. Draw the lid around the voids, not over them.
+    panel(subQuad(q,.006,.008,.994,.992),h*.92,h*.94,dark,dark);
+    for(const [u,v,x,y] of [[.006,.008,.994,.19],[.006,.72,.994,.992],
+      [.006,.19,.12,.72],[.44,.19,.52,.72],[.84,.19,.994,.72]]){
+      panel(subQuad(q,u,v,x,y),h*.94,h,trim,trim);
+    }
+    for(const u of [.12,.52]){
+      panel(subQuad(q,u,.19,u+.32,.72),h*.94,h*.952,dark,dark);
+      panel(subQuad(q,u+.045,.644,u+.275,.718),h*.952,h*.99,shell,shell);
+    }
+  }
   function wallPanel(points:Point[]){panel(points,0,1,white,crown);}
   function backing(points:Point[]){
     panel(points,levels?.headboardBase??0,levels?.headboard??.32,
@@ -908,7 +926,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {platform,strip,serviceModule,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
+  return {platform,strip,serviceModule,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -1132,7 +1150,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
     }
     if(!moving){
-      if(f.equipment?.length||f.racks?.length||f.kitchens?.length||f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||vanities.length||f.toilets.length||f.bidets.length||f.wardrobes?.length||f.nightstands?.length||f.consoles?.length||f.bayCabinets?.length||f.benches?.length){
+      if(f.recycling?.length||f.equipment?.length||f.racks?.length||f.kitchens?.length||f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||vanities.length||f.toilets.length||f.bidets.length||f.wardrobes?.length||f.nightstands?.length||f.consoles?.length||f.bayCabinets?.length||f.benches?.length){
         ctx.save();
         ctx.shadowColor='rgba(68,49,33,.42)';
         ctx.shadowOffsetY=scale*rise*.055;
@@ -1150,7 +1168,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         for(const chair of [...f.armchairs,...f.sideTables])lounge.push(inset(chair,.59));
         ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...vanities.map(r=>inset(r,.8)),
           ...f.toilets.flatMap(q=>panContact(q,true)),...f.bidets.flatMap(q=>panContact(q,false)),...f.beds,
-          ...lounge,...f.equipment??[],...f.racks??[],...f.loungers,...f.chairs,...f.coffeeTables]));
+          ...lounge,...f.recycling??[],...f.equipment??[],...f.racks??[],...f.loungers,...f.chairs,...f.coffeeTables]));
         ctx.restore();
       }
       // Low sun, broad sky and contact occlusion. Clip the shadows to the
@@ -1211,6 +1229,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         mesh.strip(a,b,g*.75,.24,.27,blue?[164,182,214]:[194,182,163],undefined,g*.32);
       }
       for(const {a,b} of f.rails)mesh.strip(screen(a),screen(b),gauge*scale*.72,0,.12);
+      for(const q of f.recycling??[])mesh.recyclingUnit(q.map(screen));
       for(const q of f.equipment??[])mesh.serviceModule(q.map(screen),false);
       for(const q of f.racks??[])mesh.serviceModule(q.map(screen),true);
       if(!cutaway)for(const {a,b,square} of f.posts)mesh.post(screen(a),screen(b),gauge*scale,square);
