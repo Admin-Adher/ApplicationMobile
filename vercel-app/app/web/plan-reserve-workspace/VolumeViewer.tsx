@@ -410,21 +410,24 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   const canTrace=scene.some(f=>f.texture);
   const drawing=ink && canTrace;
   const previousCamera=useRef(camera);
+  const previousSurface=useRef<HTMLCanvasElement|null>(null);
   const recovery=useRef<Camera|undefined>(undefined);
   useLayoutEffect(()=>{
     const canvas=paint.current;
     if(!canvas||drawing||!current||fallback)return;
-    const changing=previousCamera.current!==camera;
+    const changing=previousCamera.current!==camera||previousSurface.current!==canvas;
+    previousSurface.current=canvas;
     previousCamera.current=camera;
     let cancelPaint:(()=>void)|undefined;
-    function draw(target:HTMLCanvasElement,quick:boolean) {
+    function draw(target:HTMLCanvasElement,quick:boolean,retry=false) {
       try {
         if(!paintModel(target,rendered,size.w,size.h,padX,padY,focus,assembled,quick,stairIndex,cutaway,showFinishes)){
           setFallback(true);
           return;
         }
         if(quick)return;
-        if((camera.dx!==0 || camera.dy!==0 || camera.zoom>1) && !hasModelInk(target)){
+        if(!hasModelInk(target)){
+          if(!retry){target.width=0;draw(target,false,true);return;}
           // One retry per empty view. Never count the empty frame as ready
           // or pull an isolated stair inspection toward another building.
           const next=!inspection && recovery.current!==camera && recoverPan(rendered,camera,width,height);
@@ -433,7 +436,18 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
           return;
         }
         recovery.current=undefined;
-        if(onPainted)cancelPaint=afterVisiblePaint(target,onPainted);
+        // The layout can replace or clear the drawing surface during the
+        // first composite. Verify it after presentation, even at unit zoom.
+        cancelPaint=afterVisiblePaint(target,()=>{
+          if(paint.current!==target)return;
+          try{
+            if(!hasModelInk(target)){
+              if(retry){setFallback(true);return;}
+              target.width=0;draw(target,false,true);return;
+            }
+            onPainted?.();
+          }catch{setFallback(true);}
+        });
       } catch { setFallback(true); }
     }
     const lost=()=>{cancelPaint?.();setFallback(true);};
@@ -467,7 +481,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     role="region" aria-label={t.title}>
     {!floors.length?<div className={css.empty} role="status">{t.empty}</div>:
       current && <>
-        {!drawing && !fallback && <canvas className={css.light} ref={paint} aria-hidden="true"/>}
+        {!drawing && !fallback && <canvas key={assembled?'stack':all?'split':'single'} className={css.light} ref={paint} aria-hidden="true"/>}
         <svg ref={nav.surface} {...nav.handlers} data-orbit={nav.rotating} className={css.model} width={size.w} height={size.h} tabIndex={0} aria-label={instructions.help+' '+instructions.gesture}
           onKeyDown={event=>{
             if(event.ctrlKey||event.metaKey||event.altKey)return;
