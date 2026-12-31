@@ -7,7 +7,7 @@ export type ShapeRow=ShapeKey & {samples:ShapeSample[]};
 export type ShapeStore={rows:ShapeRow[];stamp:string};
 type Store=Pick<Storage,'getItem'|'setItem'|'removeItem'>;
 
-const maxRows=24,maxSamples=64,maxInput=2048,maxBytes=224*1024;
+const maxRows=24,maxSamples=shapeKinds.length,maxInput=2048,maxBytes=288*1024;
 const hash=(value:unknown):value is string=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
 const known=(id:ShapeKey)=>hash(id?.scope)&&hash(id.page)&&hash(id.revision);
 const isKind=(kind:unknown):kind is ShapeKind=>shapeKinds.some(k=>k===kind);

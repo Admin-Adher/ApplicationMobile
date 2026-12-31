@@ -2,6 +2,7 @@ import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { PlanFeature } from '../../../../lib/copilot/plan-intelligence';
 import type { VolumeLevel } from './volume-geometry';
 import { readShapes,saveShapes,shapeKey,shapeKinds,type ShapeKind,type ShapeSample } from './volume-shape-store';
+import { variantsFor } from '../../../lib/volume-shape-kinds';
 import { paintShape } from './volume-shape-signatures';
 import { evaluateShapes,workFor,type Evaluation } from './volume-shape-evaluation';
 
@@ -12,7 +13,8 @@ export type ShapeSession={
   localCount:number;sharedCount:number;matches:number;known?:number[];added:ShapeKind[];
   enabled:boolean;contributed:boolean;
   message?:'saved'|'shared'|'withdrawn'|'cleared'|'failed';
-  validate:(index:number,share:boolean)=>void;
+  variants?:(ShapeKind|undefined)[];
+  validate:(index:number,share:boolean,variant?:ShapeKind)=>void;
   action:(mode:'clear'|'withdraw'|'read'|'toggle')=>void;
 };
 type Sheet={userId:string;projectId:string;planId:string;version?:string;page:number};
@@ -66,9 +68,10 @@ export async function connectShapes(scope:Sheet,asset:string,sheet:SheetPixels,r
   let source:VolumeLevel|undefined;
   let examples:Evaluation['examples']|undefined;
   let known:number[]=[],added:ShapeKind[]=[],candidate:VolumeLevel|undefined;
+  let variants:Evaluation['variants']=[];
   let epoch=0;
   function resetMatches(){
-    known=[];added=[];candidate=undefined;
+    known=[];added=[];variants=[];candidate=undefined;
   }
   function refresh(){
     if(!source||signal.aborted)return;
@@ -85,9 +88,11 @@ export async function connectShapes(scope:Sheet,asset:string,sheet:SheetPixels,r
       }
       void sync(mode);
     }
-    function validate(index:number,share:boolean){
+    function validate(index:number,share:boolean,variant?:ShapeKind){
       if(token!==epoch||busy||signal.aborted||!Number.isSafeInteger(index)||!examples?.[index])return;
-      const {kind,values}=examples[index].sample;
+      const {kind:family,values}=examples[index].sample;
+      if(variant!==undefined&&!variantsFor(family).includes(variant))return;
+      const kind=variant??family;
       if(share){
         if(state==='ready')void sync('learn',{kind,values:[...values]});
         return;
@@ -98,12 +103,16 @@ export async function connectShapes(scope:Sheet,asset:string,sheet:SheetPixels,r
       refresh();
     }
     const paint=(index:number,canvas:HTMLCanvasElement)=>{
-      if(!signal.aborted&&token===epoch&&examples?.[index])paintShape(sheet,examples[index].quad,canvas);
+      if(!signal.aborted&&token===epoch&&examples?.[index]){
+        const {sample,quad}=examples[index];
+        // Show nearby arcs and returns only in the on-device preview.
+        paintShape(sheet,quad,canvas,variantsFor(sample.kind).length?2.45:1.35);
+      }
     };
     update(enabled&&candidate?candidate:before,{
       state,message,contributed:remote.contributed,items:examples?.map(x=>x.sample.kind)??[],paint,action,validate,
       localCount:local?.rows.reduce((n,r)=>n+r.samples.length,0)??0,sharedCount:remote.models.length,
-      matches:known.length,known:[...known],added,enabled,
+      matches:known.length,known:[...known],variants:[...variants],added,enabled,
     });
   }
   let worker:Worker|undefined;
@@ -133,7 +142,7 @@ export async function connectShapes(scope:Sheet,asset:string,sheet:SheetPixels,r
       stop();
       if(signal.aborted||source!==before)return;
       examples??=snapshot(output.examples);
-      known=output.known;
+      known=output.known;variants=output.variants;
       added=output.added.map(a=>a.kind);
       if(added.length){
         candidate={...before};

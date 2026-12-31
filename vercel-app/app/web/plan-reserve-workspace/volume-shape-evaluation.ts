@@ -1,6 +1,7 @@
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { PlanFeature } from '../../../../lib/copilot/plan-intelligence';
 import type { VolumeLevel } from './volume-geometry';
+import { variantsFor } from '../../../lib/volume-shape-kinds';
 import type { ShapeSample } from './volume-shape-store';
 import { shapeExamples,shapeMatcher,shapeSignature } from './volume-shape-signatures';
 import { recoverShapes } from './volume-shape-recovery';
@@ -10,10 +11,14 @@ export type Work={sheet:SheetPixels;level:VolumeLevel;rooms:PlanFeature[];traini
 export function evaluateShapes({sheet,level,rooms,training,locked,examples=shapeExamples(sheet,level)}:Work){
   const {matches,enabled}=shapeMatcher(training);
   const known:number[]=[];
-  examples.forEach(({sample},index)=>{if(matches(sample.kind,sample.values))known.push(index);});
+  const variants=examples.map(({sample},index)=>{
+    const detail=enabled.size?variantsFor(sample.kind).find(k=>matches(k,sample.values)):undefined;
+    if(detail||matches(sample.kind,sample.values))known.push(index);
+    return detail;
+  });
   const added=enabled.size&&!locked
     ?recoverShapes(sheet,level,rooms,(kind,q)=>matches(kind,shapeSignature(sheet,q)),enabled).added:[];
-  return {examples,matched:known.length,known,added};
+  return {examples,matched:known.length,known,variants,added};
 }
 export type Evaluation=ReturnType<typeof evaluateShapes>;
 

@@ -73,7 +73,12 @@ describe('Append-only shape vocabulary',()=>{
   'tapDetails','basinBacks','postDetails','railDetails','thresholdDetails',
   'jambDetails','trackDetails','swingDetails','openingDetails','passageDetails',
   'hallDetails','sideEntries','suiteEntries','sliderEntries','coverEdges',
-  'slabEdges'] as const;
+  'slabEdges',
+  'hingedDoor','doubleLeafDoor','slidingDoor','pocketDoor','foldingDoor',
+  'fixedWindow','hingedWindow','slidingWindow','frenchDoor','slidingBay',
+  'facadeWall','interiorWall','partyWall','solidPartition','glassPartition','lowPartition',
+  'straightStair','quarterStair','halfStair','angledLandingStair'
+  ] as const;
   it('reads canonical v1 rows without rewriting them and retains them after a contribution and withdrawal',async()=>{
     expect(kinds).toEqual([...legacy,...added]);
     const now=Date.now();
@@ -108,12 +113,22 @@ describe('Append-only shape vocabulary',()=>{
     await db.run(withdraw('first','site-a'),'org-a');
     expect(await reader()).toEqual({models:[],contributed:false});
   });
+  it('keeps coarse and specific confirmations while suppressing ambiguous sibling styles',async()=>{
+    const db=store();
+    await db.run(learn('a','s',shape(80,'glazingFaces')));
+    const first=await db.run(learn('a','s',shape(80,'fixedWindow')));
+    expect(first.models).toEqual([shape(84,'glazingFaces'),shape(84,'fixedWindow')]);
+    await db.run(learn('b','t',shape(80,'slidingWindow')));
+    expect((await db.run(read())).models).toEqual([shape(84,'glazingFaces')]);
+    expect((await db.run(withdraw('b','t'))).models).toEqual(first.models);
+    expect((await db.run(withdraw('a','s'))).models).toEqual([]);
+  });
   it('preserves a full row when a third style replaces only one peer',async()=>{
     const db=store(),batch=kinds.flatMap(k=>[shape(24,k),shape(224,k)]);
     await db.run(submit('editor','site',...batch));
-    await db.run(learn('editor','site',shape(160,'slabEdges')));
+    await db.run(learn('editor','site',shape(160,'angledLandingStair')));
     const row=JSON.parse(db.body()).entries[0];
-    expect(row.samples).toEqual([...batch.slice(0,-2),shape(160,'slabEdges'),shape(224,'slabEdges')]);
+    expect(row.samples).toEqual([...batch.slice(0,-2),shape(160,'angledLandingStair'),shape(224,'angledLandingStair')]);
     expect(row.times).toHaveLength(2*kinds.length);
     expect((await db.run(read('editor','site'))).contributed).toBe(true);
   });
