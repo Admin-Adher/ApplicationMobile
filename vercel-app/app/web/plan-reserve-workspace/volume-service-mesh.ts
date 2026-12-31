@@ -15,19 +15,25 @@ type Tools={
 const distance=(a:Point,b:Point,sine:number)=>Math.hypot(b.x-a.x,(b.y-a.y)/sine);
 
 // Wall strokes have an illustrative thickness. Keep the hardware visible
-// on the room side of a parallel stroke. Never move a fitting outside its
-// printed outline or change the shared datum of a counter and its screen.
-export function fittingAtWall(f:Fitting,walls:readonly {a:Point;b:Point}[],sine:number,gauge:number):Fitting{
+// on the room side of a parallel stroke. Only the cabinet may extend
+// behind a printed fitting, and only to a validated wall face.
+export function fittingAtWall(f:Fitting,walls:readonly {a:Point;b:Point;gauge?:number}[],sine:number,gauge:number,scale=1):Fitting&{cabinet?:Point[]}{
   if(!['rack','sink','stand','desk','cart','closetBay','vanityDouble','vanitySingle','vanityRight','shower'].includes(f.kind)||f.ring.length!==4)return f;
   const [a,b,,d]=f.ring,w=distance(a,b,sine),h=distance(a,d,sine),r=gauge*.5;
   if(!(w>.01&&h>.01))return f;
   const ux=(b.x-a.x)/w,uy=(b.y-a.y)/(sine*w),vx=(d.x-a.x)/h,vy=(d.y-a.y)/(sine*h);
-  let l=0,t=0,right=w,bottom=h;
+  let l=0,t=0,right=w,bottom=h,back:number|undefined;
   for(const wall of walls){
     const dx=wall.a.x-a.x,dy=(wall.a.y-a.y)/sine,ex=wall.b.x-a.x,ey=(wall.b.y-a.y)/sine;
     const x=dx*ux+dy*uy,y=dx*vx+dy*vy,u=ex*ux+ey*uy,v=ex*vx+ey*vy;
     if(Math.abs(y-v)<.001&&Math.min(w,Math.max(x,u))-Math.max(0,Math.min(x,u))>w*.5){
-      if(y<=0)t=Math.max(t,y+r);
+      // Resolve the validated support again after projection so the
+      // physical wall and the minimum on-screen stroke use the same face.
+      if(f.backReach&&f.backReach>0&&f.backReach<=1&&Math.abs(y+f.backReach*h)<.001&&
+         Math.min(x,u)<=.001&&Math.max(x,u)>=w-.001){
+        back=y+(wall.gauge?Math.max(.75/scale,wall.gauge)/2:r);
+        t=Math.max(t,back);
+      }else if(y<=0)t=Math.max(t,y+r);
       if(y>=h)bottom=Math.min(bottom,y-r);
     }
     if(Math.abs(x-u)<.001&&Math.min(h,Math.max(y,v))-Math.max(0,Math.min(y,v))>h*.5){
@@ -35,9 +41,10 @@ export function fittingAtWall(f:Fitting,walls:readonly {a:Point;b:Point}[],sine:
       if(x>=w)right=Math.min(right,x-r);
     }
   }
-  if((!l&&!t&&right===w&&bottom===h)||right-l<w*.76||bottom-t<h*.76)return f;
+  if((back===undefined&&!l&&!t&&right===w&&bottom===h)||right-l<w*.76||bottom-t<h*.76)return f;
   const p=(x:number,y:number)=>({x:a.x+x*ux+y*vx,y:a.y+sine*(x*uy+y*vy)});
-  return {...f,ring:[p(l,t),p(right,t),p(right,bottom),p(l,bottom)]};
+  const ring=[p(l,t),p(right,t),p(right,bottom),p(l,bottom)];
+  return back===undefined?{...f,ring}:{...f,ring,cabinet:[p(l,back),p(right,back),ring[2],ring[3]]};
 }
 
 // Undo only the camera's foreshortening. The first, second and last
@@ -68,7 +75,7 @@ function conveyorFrame(q:Point[],sine:number){
 
 // The loop has no slab filling its inside corner. A monitor already rests
 // on a worktop and a floor grate casts no raised shadow.
-export function fittingContacts(f:Fitting,sine:number,sub:Tools['subQuad']):Point[][]{
+export function fittingContacts(f:Fitting&{cabinet?:Point[]},sine:number,sub:Tools['subQuad']):Point[][]{
   const {kind,ring:q}=f;
   if(kind==='conveyor'){
     const c=conveyorFrame(q,sine);
@@ -84,7 +91,7 @@ export function fittingContacts(f:Fitting,sine:number,sub:Tools['subQuad']):Poin
   if(kind==='worktop'||kind==='sink')return feet(q,.064,.08,.038);
   if(kind==='rack')return feet(q,.04,.04,.039);
   if(kind==='press')return [sub(q,.19,.17,.81,.82)];
-  return [sub(q,.08,.08,.92,.92)];
+  return [sub(f.cabinet??q,.08,.08,.92,.92)];
 }
 
 // Only printed footprints are measured. Heights and material finishes are

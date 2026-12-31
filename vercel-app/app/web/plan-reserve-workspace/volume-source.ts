@@ -1,3 +1,4 @@
+import {wetJunctions} from './volume-wet-junctions';
 import {extraInteriors} from './volume-extra-interiors';
 import {fitServiceSymbols} from './volume-fittings';
 import {liveClosetSymbols,liveClosetFrames} from './volume-closet-symbols';
@@ -341,7 +342,7 @@ export async function sheetGeometry(
           ...(banks.length?{closetFrames:liveClosetFrames(pixels,v)}:{})};
       }
       const core=fitServiceSymbols(v,layer),extra=extraInteriors(pixels,core);
-      return extra.length?{...core,fittings:[...core.fittings??[],...extra].slice(0,320)}:core;
+      return wetJunctions(pixels,extra.length?{...core,fittings:[...core.fittings??[],...extra].slice(0,320)}:core);
     };
     level={...furnish(result.level),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first

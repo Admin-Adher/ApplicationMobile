@@ -14,6 +14,7 @@ import { cameraLimits, hasModelInk, recoverPan, zoomAt, zoomMax, zoomMin } from 
 import { useVolumeNavigation } from './use-volume-navigation';
 import { initialCamera, orbitCamera, prepareVolumes, projectVolumes, type Camera, type Inspection, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
 import { WorkspaceIcon } from './WorkspaceChrome';
+import {finishes} from './volume-floor-materials';
 import { paintModel } from './volume-light';
 import {showerCamera} from './volume-shower-view';
 import {stairCamera} from './volume-stair-view';
@@ -235,6 +236,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   const [showInfo,setShowInfo]=useState(false);
   const [siteLevel,setSiteLevel]=useState<string>();
   const [showCeiling,setShowCeiling]=useState(true);
+  const [showFinishes,setShowFinishes]=useState(true);
   const [cut,setCut]=useState<{id:string;low:boolean}>();
   const [details,setDetails]=useState(true);
   const [guide,setGuide]=useState(false);
@@ -310,6 +312,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     if(!view?.sofas.length)return view;
     return {...view,sofas:sofaGroups(view.sofas).map(g=>g.outline)};
   },[scene]);
+  const materials=Array.from(new Set(current?.rooms.flatMap(r=>r.finish?[r.finish]:[])));
   const service=!!(current?.fittings.length||current?.equipment.length||current?.racks.length);
   const cutaway=!assembled&&(cut?.id===activeId?cut.low:service);
   const wallLabel=lang==='fr'?'Abaisser les murs':lang==='es'?'Bajar los muros':'Lower walls';
@@ -403,7 +406,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     let cancelPaint:(()=>void)|undefined;
     function draw(target:HTMLCanvasElement,quick:boolean) {
       try {
-        if(!paintModel(target,rendered,size.w,size.h,padX,padY,focus,assembled,quick,stairIndex,cutaway)){
+        if(!paintModel(target,rendered,size.w,size.h,padX,padY,focus,assembled,quick,stairIndex,cutaway,showFinishes)){
           setFallback(true);
           return;
         }
@@ -425,7 +428,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     draw(canvas,moving||changing);
     const id=!moving&&changing ? window.setTimeout(()=>draw(canvas,false),145) : undefined;
     return ()=>{canvas.removeEventListener('contextlost',lost);window.clearTimeout(id);cancelPaint?.();};
-  },[cutaway,drawing,current,fallback,rendered,size.w,size.h,padX,padY,focus,assembled,moving,camera,onPainted,stairIndex,width,height,inspection]);
+  },[cutaway,showFinishes,drawing,current,fallback,rendered,size.w,size.h,padX,padY,focus,assembled,moving,camera,onPainted,stairIndex,width,height,inspection]);
   const groups=pinGroups(showPins ? current?.markers??[] : selected?[selected]:[],selectedPinId);
   const opened=groups.find(g=>g.pins[0].pin.id===popup);
   const partial=floors.length<levels.length || floors.some(f=>f.partial);
@@ -562,6 +565,16 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
           {(service||current.recycling.length>0)&&<span>{lang==='fr'?'Modules estimés d’après les contours du PDF. Fonction et hauteur à confirmer.':
             lang==='es'?'Módulos estimados según el PDF. Función y altura por confirmar.':
             'Units estimated from PDF outlines. Function and height need confirmation.'}</span>}
+          {!fallback&&!drawing&&materials.length>0&&<div className={css.symbols}>
+            <label><input type="checkbox" checked={showFinishes} onChange={e=>setShowFinishes(e.currentTarget.checked)}/>
+              {lang==='fr'?'Sols par pièce':lang==='es'?'Suelos por estancia':'Room finishes'}</label>
+            {showFinishes&&materials.map(kind=><span key={kind}>
+              <i aria-hidden="true" style={{width:13,height:13,borderRadius:3,background:finishes[kind].color,
+                border:'1px solid rgba(22,39,65,.14)'}}/>{finishes[kind][lang]}</span>)}
+            {showFinishes&&<small>{lang==='fr'?'Revêtements indicatifs selon le nom des pièces.':
+              lang==='es'?'Acabados orientativos según el nombre de cada estancia.':
+              'Illustrative finishes based on room names.'}</small>}
+          </div>}
           {!!current.ceilingMarks?.length&&<div className={css.symbols}>
             <label><input type="checkbox" checked={showCeiling} onChange={e=>setShowCeiling(e.currentTarget.checked)}/>
               {lang==='fr'?'Repères de plafond':lang==='es'?'Símbolos de techo':'Ceiling symbols'} ({current.ceilingMarks.length})</label>
