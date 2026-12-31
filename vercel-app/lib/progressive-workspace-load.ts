@@ -139,7 +139,10 @@ export function createWorkspaceReadQueue(
           }, delay);
           return;
         }
-        nextOptional = pending.length > 1 ? Date.now() + 300 : 0;
+        // A single pair left over from navigation is already serialized.
+        // Only add a delay for a longer backlog, then pace it to the end.
+        nextOptional = pending.length > 2 || (pending.length === 2 && nextOptional > 0)
+          ? Date.now() + 300 : 0;
       }
       running++;
       pending.shift()!.run();

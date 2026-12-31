@@ -390,7 +390,7 @@ describe('other modules during a plan opening',()=>{
       if(name==='documents')await new Promise(resolve=>setTimeout(resolve,700));
     }));
     await vi.advanceTimersByTimeAsync(859);
-    expect(order).toEqual(['chantiers','site_plans','documents']);
+    expect(order).toEqual(['site_plans','chantiers','documents']);
     await vi.advanceTimersByTimeAsync(1);
     expect(order.at(-1)).toBe('photos');
     await Promise.all(jobs);
