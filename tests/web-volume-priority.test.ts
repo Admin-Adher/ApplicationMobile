@@ -80,6 +80,50 @@ describe('Plan selection under load',()=>{
     row.close();row.update(true);vi.runAllTimers();
     expect(show).not.toHaveBeenCalledWith(true);
   });
+  it('renews priority on typing and scope changes without replacing stable previews',async()=>{
+    vi.useFakeTimers();
+    const choice=beginPlanChoice(),shown=vi.fn(),row=stableThumbnail(shown);
+    row.update(true);
+    await vi.advanceTimersByTimeAsync(1200);
+    const turn=pendingForegroundRead();
+    choice.refresh();
+    await vi.advanceTimersByTimeAsync(1000);
+    choice.refresh();
+    expect(pendingForegroundRead()).toBe(turn);
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(shown).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(shown).toHaveBeenCalledExactlyOnceWith(true);
+    expect(pendingForegroundRead()).toBeUndefined();
+    choice.refresh();
+    expect(pendingForegroundRead()).toBeDefined();
+    expect(shown).toHaveBeenCalledExactlyOnceWith(true);
+    choice();row.close();choice.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingForegroundRead()).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('lets a stable row through after a bounded burst and ignores a closed row',async()=>{
+    vi.useFakeTimers();
+    const choice=beginPlanChoice(),show=vi.fn(),hidden=vi.fn();
+    const row=stableThumbnail(show),gone=stableThumbnail(hidden);
+    row.update(true);gone.update(true);
+    for(let i=1;i<=8;i++){
+      await vi.advanceTimersByTimeAsync(750);
+      if(i===3)gone.close();
+      choice.refresh();
+      if(i<6)expect(show).not.toHaveBeenCalled();
+      else expect(pendingForegroundRead()).toBeUndefined();
+    }
+    expect(show).toHaveBeenCalledExactlyOnceWith(true);
+    expect(hidden).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1600);
+    choice.refresh();
+    expect(pendingForegroundRead()).toBeDefined();
+    choice();row.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it('allows visible previews after a stable interval',()=>{
     vi.useFakeTimers();
     const show=vi.fn(),row=stableThumbnail(show);

@@ -344,3 +344,55 @@ describe('switching drawings during a healthy cold sync',()=>{
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe('other modules during a plan opening',()=>{
+  afterEach(()=>vi.useRealTimers());
+  it('reserves the next slot for a drawing during a burst of fast background tables',async()=>{
+    vi.useFakeTimers();
+    let tab='plans';
+    const queue=createWorkspaceReadQueue(name=>workspaceTablesForTab(tab).includes(name)?10:0,4,true);
+    const order:string[]=[];
+    const tables=['documents','photos','messages','channels','tasks','profiles'];
+    const jobs=tables.map(name=>queue.run(name,async()=>{order.push(name);}));
+    await vi.advanceTimersByTimeAsync(280);
+    expect(order).toEqual(['documents']);
+    const plan=deferred();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(order).toEqual(['documents']);
+    plan.release();
+    await plan.job;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(order).toEqual(['documents','photos']);
+    tab='messages';
+    queue.pump();
+    expect(order).toEqual(['documents','photos','messages','channels','profiles','tasks']);
+    await Promise.all(jobs);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('never waits beyond the spacing budget and runs each background task once',async()=>{
+    vi.useFakeTimers();
+    const queue=createWorkspaceReadQueue(name=>name==='site_plans'?10:0,4,true);
+    const started=Date.now();
+    const work=vi.fn(async()=>{});
+    const jobs=Array.from({length:30},(_,i)=>queue.run('optional-'+i,work));
+    await vi.runAllTimersAsync();
+    await Promise.all(jobs);
+    expect(work).toHaveBeenCalledTimes(30);
+    expect(Date.now()-started).toBe(4000);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('starts the next background task immediately after a slow one, with no overlap',async()=>{
+    vi.useFakeTimers();
+    const queue=createWorkspaceReadQueue(name=>name==='site_plans'?10:0,4,false,true);
+    const order:string[]=[];
+    const jobs=['chantiers','site_plans','documents','photos'].map(name=>queue.run(name,async()=>{
+      order.push(name);
+      if(name==='documents')await new Promise(resolve=>setTimeout(resolve,700));
+    }));
+    await vi.advanceTimersByTimeAsync(859);
+    expect(order).toEqual(['chantiers','site_plans','documents']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(order.at(-1)).toBe('photos');
+    await Promise.all(jobs);
+  });
+});

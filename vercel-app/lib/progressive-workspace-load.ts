@@ -28,6 +28,9 @@ export function createWorkspaceReadQueue(
   let running = 0;
   let slowUntil = 0;
   let essential = 0;
+  let nextOptional = 0;
+  let pacing: ReturnType<typeof setTimeout> | undefined;
+  let pacingBudget = 4_000;
   let reserveReadStarted = false;
   let handoff: ReturnType<typeof setTimeout> | undefined;
   const pending: { table: string; run: () => void }[] = [];
@@ -70,6 +73,11 @@ export function createWorkspaceReadQueue(
     // A tab change calls pump() again and immediately restores normal capacity.
     const plans = priority('site_plans') >= 10;
     if (starting && !plans) endStartup();
+    if (!plans) {
+      clearTimeout(pacing);
+      pacing = undefined;
+      nextOptional = 0;
+    }
     pending.sort((a, b) => {
       if (starting && liveTables.has(a.table) !== liveTables.has(b.table)) return liveTables.has(a.table) ? -1 : 1;
       return priority(b.table) - priority(a.table);
@@ -115,6 +123,23 @@ export function createWorkspaceReadQueue(
           }
           return;
         }
+      }
+      // Once the drawing and its dependencies are available, a burst of
+      // unrelated tables can still compete with the *next* plan opening.
+      // Keep at most one optional table in flight in Plans. Space out fast
+      // responses, but never slow down the active tab or a slow request.
+      if (!starting && plans && priority(pending[0].table) <= 0) {
+        if (running || pacing !== undefined) return;
+        const delay = Math.min(nextOptional - Date.now(), pacingBudget);
+        if (delay > 0) {
+          pacingBudget -= delay;
+          pacing = setTimeout(() => {
+            pacing = undefined;
+            pump(); // Check for a new selection, role or tab first.
+          }, delay);
+          return;
+        }
+        nextOptional = pending.length > 1 ? Date.now() + 300 : 0;
       }
       running++;
       pending.shift()!.run();
