@@ -6,6 +6,7 @@ import { exteriorWalks } from './volume-exterior-walks';
 import { edgeReturns } from './volume-edge-returns';
 import { bentReturn } from './volume-bent-return';
 import { loungeGlazing } from './volume-lounge-glazing';
+import { glazingReturns } from './volume-glazing-returns';
 import { adjacentGlazing } from './volume-adjacent-glazing';
 import { deckPairs } from './volume-deck-pairs';
 import { deckSeats } from './volume-deck-seats';
@@ -1233,6 +1234,32 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
         for(const {a,b} of tracks.sliders){
           const id='glazing/track/'+spanId(a,b);
           before.flags.set(id,'glazing');
+          before.positions.set(id,mix(a,b,.5));
+          before.checked++;
+        }
+      }
+    }
+  }
+  if(!options?.conservative&&final.level.sliders?.length&&final.level.structuralWalls&&
+     !['wall','door','glazing','slab','evidence'].some(k=>watch.has(k as Kind))){
+    const source=final.level;
+    const added=glazingReturns(sheet,source,band=>{
+      const crosses=({a,b}:WallTrace)=>insideRoom(a,band)||insideRoom(b,band)||
+        band.some((p,i)=>intersects(p,band[(i+1)%4],a,b));
+      const fixed=[...edges,...source.structuralWalls!,...secondary(source).flatMap(a=>a??[]),
+        ...source.sliders??[],...source.jambs??[]];
+      return band.every(supported)&&!fixed.some(crosses)&&
+        ![...source.stairs??[],...source.decks??[],...furniture.flatMap(k=>source[k]??[])].some(r=>
+          insideRoom(band[0],r)||r.some((a,i)=>crosses({a,b:r[(i+1)%r.length]})));
+    });
+    if(added.length&&source.structuralWalls!.length+added.length<=512){
+      const adjusted={...source,structuralWalls:[...source.structuralWalls!,...added]};
+      const next=measure(adjusted,false);
+      if(next.flags.size===final.flags.size&&[...next.flags.keys()].every(id=>final.flags.has(id))){
+        final.level=adjusted;
+        for(const {a,b} of added){
+          const id='wall/glazing-return/'+spanId(a,b);
+          before.flags.set(id,'wall');
           before.positions.set(id,mix(a,b,.5));
           before.checked++;
         }
