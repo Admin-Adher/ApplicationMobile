@@ -66,6 +66,7 @@ export type VolumeLevel = VerticalMeasures & {
   serviceCounters?:Point[][];
   serviceCabinets?:Point[][];
   wardrobes?:Point[][];
+  bedroomOwners?:Record<"beds"|"nightstands"|"consoles",string[]>;
   bedsideShelves?:Point[][];
   nightstands?:Point[][]; consoles?:Point[][]; bayCabinets?:Point[][]; benches?:Point[][];
   toilets?: Point[][];
@@ -526,6 +527,16 @@ export type Camera = {yaw:number; elevation:number; zoom:number; dx:number; dy:n
 export const initialCamera:Camera={yaw:-18,elevation:37,zoom:1,dx:0,dy:0};
 
 export type Inspection={id:string; kind:'doors'|'passages'|'halls'|'sideAccess'|'suiteAccess'|'slidingAccess'|'baths'|'basins'|'toilets'|'bidets'|'sofas'|'armchairs'|'serviceSinks'|'stairs'|'wardrobes'|'nightstands'|'consoles'|'bayCabinets'|'benches'|'beds'|'sideTables'|'lowTables'|'tables'|'chairs'|'loungers'|'coffeeTables'|'islands'|'equipment'|'racks'|'recycling'|'serviceCabinets'|'serviceCounters'|'rugs'|'fittings'; index:number};
+// The bedside pedestal and its projecting top are one selectable item.
+// Match by containment in the same coordinate system, including after
+// projection. A filtered or missing top must not shift indices.
+export function bedsideOutline(pedestal:Point[],tops?:Point[][]){
+  if(pedestal.length!==4||!tops?.length)return pedestal;
+  const center=pedestal.reduce((s,p)=>({x:s.x+p.x/4,y:s.y+p.y/4}),{x:0,y:0});
+  const candidates=tops.filter(q=>q.length===4&&pedestal.every(p=>
+    insideRoom({x:.9*p.x+.1*center.x,y:.9*p.y+.1*center.y},q)));
+  return candidates.length===1?candidates[0]:pedestal;
+}
 function targetOf(floor:Floor,inspect:Inspection){
   if(inspect.kind==='fittings'){
     const ring=floor.fittings[inspect.index]?.ring;
@@ -547,7 +558,9 @@ function targetOf(floor:Floor,inspect:Inspection){
     const line=floor[kind][index];
     if(line)return {x:(line.a.x+line.b.x)/2,y:(line.a.y+line.b.y)/2};
   }else{
-    return floor[kind][index]?.reduce((s,p)=>({x:s.x+p.x/4,y:s.y+p.y/4}),{x:0,y:0});
+    const base=floor[kind][index];
+    const shape=base&&kind==='nightstands'?bedsideOutline(base,floor.bedsideShelves):base;
+    return shape?.reduce((s,p)=>({x:s.x+p.x/4,y:s.y+p.y/4}),{x:0,y:0});
   }
 }
 

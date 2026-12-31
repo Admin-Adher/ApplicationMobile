@@ -1,3 +1,5 @@
+import {bedroomSupport} from './volume-bedroom-support';
+import {twinSets} from './volume-twin-sets';
 import {wetLabels} from './volume-wet-labels';
 import {singlePanSymbols} from './volume-single-pan';
 import {liveWetAccess} from './volume-swing-pairs';
@@ -357,13 +359,22 @@ export async function sheetGeometry(
       const lined=wetLinings(pixels,wetJunctions(pixels,extra.length?{...core,fittings:[...core.fittings??[],...extra].slice(0,320)}:core));
       // Only a visual clip. Preserve the actual measured rooms for pins,
       // quantities and subsequent reviews, including all manual decisions.
-      const aligned=zones.length?{...lined,rooms:source.rooms,wetClips:zones.map(r=>r.polygon!)}:lined;
+      const aligned=bedroomSupport(pixels,zones.length?{...lined,rooms:source.rooms,wetClips:zones.map(r=>r.polygon!)}:lined);
       const furniture=dashedBedroomSets(pixels,aligned);
-      if(!furniture.beds.length)return aligned;
       const fronts=furniture.nightstands.map(([a,b,c,d])=>[d,c,b,a]);
-      return {...aligned,beds:[...aligned.beds??[],...furniture.beds],
-        bedsideShelves:furniture.shelves,nightstands:[...aligned.nightstands??[],...fronts],
-        consoles:[...aligned.consoles??[],...furniture.consoles??[]]};
+      const singles=furniture.beds.length?{...aligned,beds:[...aligned.beds??[],...furniture.beds],
+        ...(furniture.backings?.length?{headboardBackings:[...aligned.headboardBackings??[],...furniture.backings]}:{}),
+        bedsideShelves:[...aligned.bedsideShelves??[],...furniture.shelves],
+        nightstands:[...aligned.nightstands??[],...fronts],
+        consoles:[...aligned.consoles??[],...furniture.consoles??[]]}:aligned;
+      const pairs=twinSets(pixels,singles);
+      if(!pairs.length&&!furniture.beds.length)return aligned;
+      const owners=(key:'beds'|'nightstands'|'consoles')=>[
+        ...(aligned[key]??[]).map(()=>''),...furniture.owners?.[key]??[],
+        ...pairs.flatMap(q=>key==='nightstands'?[]:(q[key]??[]).map(()=>q.owner))];
+      return {...singles,beds:[...singles.beds??[],...pairs.flatMap(q=>q.beds)],
+        bedroomOwners:{beds:owners('beds'),nightstands:owners('nightstands'),consoles:owners('consoles')},
+        consoles:[...singles.consoles??[],...pairs.flatMap(q=>q.consoles??[])]};
     };
     level={...furnish(result.level),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first

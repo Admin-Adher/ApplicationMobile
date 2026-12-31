@@ -37,3 +37,15 @@ describe('Furniture index',()=>{
     expect(inventory({...model,fittings:[]},sheet).unmatched).toEqual(['Room 1']);
   });
 });
+
+it('retains the owner of a set beyond a clipped bedroom label only with matching indices',()=>{
+  const level:VolumeLevel={...sheet,rooms:[{...sheet.rooms[0],label:'Bedroom'}],
+    bedroomOwners:{beds:['0'],nightstands:[],consoles:[]},beds:[rect(42,19,17,14)]};
+  for(const yaw of [0,76,151]){
+    const f=projectVolumes(prepareVolumes([level],level.id),{...initialCamera,yaw},920,640,level.id,false,false)[0];
+    const bed=(s:VolumeLevel)=>inventory(f,s).items.find(x=>x.kind==='beds')?.room;
+    expect(bed(level)).toBe('Bedroom');
+    expect(bed({...level,bedroomOwners:undefined})).toBe('');
+    expect(bed({...level,bedroomOwners:{beds:['0','0'],nightstands:[],consoles:[]}})).toBe('');
+  }
+});

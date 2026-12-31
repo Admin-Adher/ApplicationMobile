@@ -4,7 +4,7 @@ import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import {insideRoom,type VolumeLevel} from './volume-geometry';
 import {roomFinish} from './volume-room-finish';
 
-type Sets={consoles?:Point[][];beds:Point[][];nightstands:Point[][];shelves:Point[][]};
+type Sets={backings?:Point[][];owners?:{beds:string[];nightstands:string[];consoles:string[]};consoles?:Point[][];beds:Point[][];nightstands:Point[][];shelves:Point[][]};
 type Ink=(u:number,v:number)=>number;
 type Rect={lo:number;hi:number;back:number;face:number};
 type Bank={bed:Rect;stands:Rect[];shelves:Rect[];score:number};
@@ -29,21 +29,28 @@ function rail(ink:Ink,u:number,back:number,pitch:number){
     const space=back+round((i+.75)*pitch);
     if([space-1,space,space+1].filter(k=>max(ink(u,k),ink(u+1,k))<28).length>=2)clear++;
   }
-  return marked>=5&&clear>=4?marked+clear:0;
+  return marked>=5&&clear>=3?marked+clear:0;
 }
 
-// The same pitch runs across the head and the foot. The central break
-// is flanked by four short dashes. Search for the foot independently.
-function ends(ink:Ink,mid:number,back:number,pitch:number){
+// A narrower bed has an odd number of end dashes. The centre of the
+// head is a stroke instead of a gap. A backing line can darken the
+// spaces, so also check that the head strokes rise above that line.
+function ends(ink:Ink,mid:number,back:number,pitch:number,narrow:boolean){
   const marked=(v:number,k:number)=>{
     const u=round(mid+pitch*k);
     return pale(ink(u,v))&&pale(ink(u-1,v))&&pale(ink(u+1,v));
   };
   const broken=(v:number)=>[-1.5,-.5,.5,1.5].every(k=>marked(v,k))&&
     [-2,-1,0,1,2].filter(k=>ink(round(mid+pitch*k),v)<28).length>=3;
-  if(!broken(back+1))return;
-  const foot=span(back+6.32*pitch,back+6.76*pitch).filter(v=>broken(v)&&
-    (marked(v,2.55)||marked(v,-2.55)));
+  const odd=(v:number,head:boolean)=>{
+    const sample=(k:number)=>ink(round(mid+pitch*k),v);
+    if(!marked(v,-1)||!marked(v,1)||sample(0)<33)return false;
+    const threshold=head?min(65,min(sample(-1),sample(0),sample(1))-12):28;
+    return [-1.5,-.5,.5,1.5].filter(k=>sample(k)<threshold).length>=3;
+  };
+  if(!(narrow?odd(back+1,true):broken(back+1)))return;
+  const foot=span(back+6.32*pitch,back+6.76*pitch).filter(v=>narrow?odd(v,false):
+    broken(v)&&(marked(v,2.55)||marked(v,-2.55)));
   if(foot.length<2||foot.length>4||foot[foot.length-1]-foot[0]!==foot.length-1)return;
   return (foot[0]+foot[foot.length-1])/2;
 }
@@ -66,19 +73,13 @@ function hatch(ink:Ink,l:number,r:number,back:number,front:number){
 
 function wing(ink:Ink,origin:number,side:number,back:number,pitch:number){
   const at:Ink=(u,v)=>ink(origin+side*u,v);
-  const reach=span(.78*pitch,3.55*pitch);
+  const reach=span(.78*pitch,1.92*pitch);
   const faces=span(back+1.12*pitch,back+1.6*pitch).filter(v=>
     fraction(reach,u=>pale(at(u,v))&&pale(at(u,v+1)))>.86&&
     fraction(reach,u=>at(u,v+2)<24)>.75);
   if(faces.length!==1)return;
   const face=faces[0],depth=face-back;
   const top=span(back+1,face-3);
-  const cap=(u:number)=>fraction(top,v=>at(u,v)>48&&at(u,v)<108)>.77;
-  const far=span(3.6*pitch,9*pitch).find(u=>cap(u)&&fraction(top,v=>at(u+1,v)<26)>.83&&
-    fraction(top,v=>at(u+2,v)<26)>.83);
-  if(!far||fraction(span(.75*pitch,far-4),u=>pale(at(u,face))||pale(at(u,face+1)))<.95)return;
-  const direction=hatch(at,2.5*pitch,far-4,back,face);
-  if(!direction)return;
   const near=span(.16*pitch,.52*pitch).find(u=>
     fraction(top,v=>max(at(u,v),at(u+1,v),at(u+2,v))>43)>.85&&
     fraction(top,v=>at(u-1,v)<28)>.73);
@@ -92,16 +93,33 @@ function wing(ink:Ink,origin:number,side:number,back:number,pitch:number){
   const a=span(.52*pitch,.82*pitch).find(returnLine);
   const b=span(1.87*pitch,2.29*pitch).find(returnLine);
   if(!a||!b||b-a<1.17*pitch||b-a>1.72*pitch)return;
+  // A short shelf can terminate immediately outside the pedestal.
+  // Require its own cap, then two empty rows beyond it. Check the
+  // hatching inside the pedestal if no exposed length is available.
+  const cap=(u:number)=>fraction(top,v=>pale(at(u,v)))>.77&&
+    fraction(top,v=>at(u+1,v)<26)>.83&&fraction(top,v=>at(u+2,v)<26)>.83;
+  const far=span(b+2,9*pitch).find(cap);
+  if(!far)return;
+  const short=far<3.6*pitch;
+  if(short&&far>2.65*pitch)return;
+  const edge=span(.75*pitch,far-4);
+  if(fraction(edge,u=>pale(at(u,face))||pale(at(u,face+1)))<.9||
+     fraction(edge,u=>at(u,face+2)<26)<.79)return;
+  const direction=short?hatch(at,a+3,b-3,back,face):hatch(at,2.5*pitch,far-4,back,face);
+  if(!direction)return;
   const rect=(l:number,r:number,v:number):Rect=>({lo:origin+side*(side>0?l:r),hi:origin+side*(side>0?r:l),back,face:v});
-  return {shelf:rect(near,far,face+.5),stand:rect(a,b,pedestal),direction:side*direction};
+  return {short,shelf:rect(near,far,face+.5),stand:rect(a,b,pedestal),direction:side*direction};
 }
 
 function scan(ink:Ink,len:number,anchor:number){
   let best:Bank|undefined;
   const along=span(max(0,anchor-160),min(len-1,anchor+160));
   if(fraction(along,u=>ink(u,0)>155)<.67)return;
-  for(let back=1;back<=5;back++){
+  for(let back=1;back<=14;back++){
     if(fraction(along,u=>pale(ink(u,back)))<.55)continue;
+    // On a thick compound wall the axis can be far from the inner
+    // face. Require a second continuous dark line close to the head.
+    if(back>5&&!span(back-5,back-1).some(v=>fraction(along,u=>ink(u,v)>155)>.85))continue;
     // At the head the first dash on each side joins the rear edge.
     // Find these paired strokes once before considering their pitch.
     const starts=along.filter(u=>pale(ink(u,back+1))&&pale(ink(u+1,back+1))&&
@@ -113,12 +131,13 @@ function scan(ink:Ink,len:number,anchor:number){
       if(strokes.length<2||strokes.length>20)continue;
       for(const a of strokes)for(const b of strokes){
         const width=b.u-a.u;
-        if(width<5.68*pitch||width>6.05*pitch||a.score+b.score<21)continue;
+        const narrow=width>=4.75*pitch&&width<=5.05*pitch;
+        if(!narrow&&(width<5.68*pitch||width>6.05*pitch)||a.score+b.score<21)continue;
         const mid=(a.u+b.u+1)/2;
-        const foot=ends(ink,mid,back,pitch);
+        const foot=ends(ink,mid,back,pitch,narrow);
         if(!foot)continue;
         const left=wing(ink,a.u,-1,back,pitch),right=wing(ink,b.u+1,1,back,pitch);
-        if(!left||!right||left.direction!==right.direction||abs(left.shelf.face-right.shelf.face)>1||
+        if(!left||!right||left.short&&right.short||left.direction!==right.direction||abs(left.shelf.face-right.shelf.face)>1||
            abs(left.stand.face-right.stand.face)>1||abs(left.stand.hi+right.stand.lo-2*mid)>2||
            abs(left.stand.lo+right.stand.hi-2*mid)>2||left.shelf.lo< -3||right.shelf.hi>len+3)continue;
         // Grid lines and a caption can cross the mattress. A solid,
@@ -176,8 +195,8 @@ export function dashedBedroomSets(sheet:SheetPixels,level:VolumeLevel):Sets{
     for(const wall of walls){
       const ax=wall.a.x*w/100,ay=wall.a.y*h/100,bx=wall.b.x*w/100,by=wall.b.y*h/100;
       const len=Math.hypot(bx-ax,by-ay);
-      if(!Number.isFinite(len)||len<125||len>700||ax!==bx&&ay!==by)continue;
-      const dx=Math.sign(bx-ax),dy=Math.sign(by-ay);
+      if(!Number.isFinite(len)||len<125||len>700||abs(ax-bx)>1e-6&&abs(ay-by)>1e-6)continue;
+      const dx=Math.sign(round(bx-ax)),dy=Math.sign(round(by-ay));
       const rx=room.x*w/100-ax,ry=room.y*h/100-ay;
       const anchor=rx*dx+ry*dy,depth=ry*dx-rx*dy;
       if(abs(depth)<20||abs(depth)>200||anchor<0||anchor>len)continue;
@@ -208,11 +227,25 @@ export function dashedBedroomSets(sheet:SheetPixels,level:VolumeLevel):Sets{
       const cabinet=footCabinet(sheet,bed);
       const consoles=cabinet&&allowed(cabinet)&&!fixed.some(({a,b})=>crosses([center,cabinet[2]],a,b))
         ?[cabinet]:[];
-      matches.push({beds:[bed],nightstands,shelves,consoles});
+      // A compound wall may have been traced on its outside face.
+      // Carry the fitted headboard back only behind a continuous lining.
+      const backings:Point[][]=[];
+      const lo=found.shelves[0].lo,hi=found.shelves[1].hi,back=found.bed.back;
+      if(back>7&&hi>lo&&span(back-5,back-1).some(v=>
+        fraction(span(lo,hi),u=>ink(u,v)>155)>.96)){
+        const q=make({lo,hi,back:.75,face:back});
+        if(allowed(q))backings.push(q);
+      }
+      matches.push({beds:[bed],nightstands,shelves,consoles,backings});
     }
     if(matches.length!==1)continue;
     const m=matches[0];
+    const owners:NonNullable<Sets['owners']>=out.owners??={beds:[],nightstands:[],consoles:[]};
+    owners.beds.push(room.id);
+    owners.nightstands.push(...m.nightstands.map(()=>room.id));
+    if(m.consoles)owners.consoles.push(...m.consoles.map(()=>room.id));
     out.beds.push(...m.beds);out.nightstands.push(...m.nightstands);out.shelves.push(...m.shelves);
+    if(m.backings?.length)(out.backings??=[]).push(...m.backings);
     if(m.consoles?.length)(out.consoles??=[]).push(...m.consoles);
     occupied.push(...m.beds,...m.shelves,...m.consoles??[]);
   }

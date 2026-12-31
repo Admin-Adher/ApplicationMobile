@@ -465,7 +465,9 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   function bedsideShelf(q:Point[]){
     const top=levels?.nightstand??.24*.82;
-    panel(q,top-.004,top+.011,blue?[168,188,219]:[163,128,95],blue?[210,224,242]:[218,193,166]);
+    const trim:RGB=blue?[135,159,201]:[132,95,67];
+    panel(q,top-.005,top+.009,trim,trim);
+    panel(subQuad(q,.01,.054,.99,.99),top+.009,top+.011,trim,blue?[205,221,242]:[199,164,128]);
   }
   // The footprint comes from the drawing. The shelves and the low work
   // surface are visual conventions and carry no measured elevation.
@@ -598,7 +600,10 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
         plank(l,r,.024,.08,.14,.73,oak,oak,j%2?.99:1.04);
         if(detail&&run/n>10)plank(l+.3/n,r-.3/n,.004,.03,.58,.619,pull,cap);
       }
-      plank(0,1,0,1,.76,.82,oak,blue?[210,224,242]:[218,193,166]);
+      if(kind==='consoles'){
+        plank(0,1,0,1,.76,.816,oak,edge);
+        plank(.007,.993,.045,.995,.816,.82,edge,blue?[205,221,242]:[200,166,132]);
+      }else plank(0,1,0,1,.76,.82,oak,blue?[210,224,242]:[218,193,166]);
       return;
     }
     plank(.018,.982,.13,.98,0,.037,edge,edge);
