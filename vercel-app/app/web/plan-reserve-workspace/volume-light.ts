@@ -439,11 +439,24 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
         const span=hi-lo;
         if(span<=.002)return;
         plank(lo+span*.025,hi-span*.025,.17,.97,0,.105,edge,edge);
-        plank(lo,hi,.09,.996,.101,top-.037,edge,oak);
         const n=clamp(Math.round(run*span/(depth*1.37)),1,9);
+        // Only a long uninterrupted sideboard has room for an open shelf.
+        // Keep the entire desk cutout (including mirrored desks) unobstructed.
+        const shelf=!cut&&run*span>depth*7&&n>=5;
+        const a=lo+span*Math.floor((n-1)/2)/n,b=hi-(a-lo);
+        if(shelf){
+          const back=material(blue?[85,111,161]:[104,72,49],'wood');
+          plank(lo,a,.09,.996,.101,top-.037,edge,oak);
+          plank(b,hi,.09,.996,.101,top-.037,edge,oak);
+          plank(a,b,.939,.996,.101,top-.037,back,back);
+          plank(a,b,.057,.95,.101,.136,edge,oak);
+          plank(a,b,.081,.95,.408,.434,oak,cap);
+          plank(a,b,.061,.95,top-.075,top-.037,edge,oak);
+        }else plank(lo,hi,.09,.996,.101,top-.037,edge,oak);
         for(let i=0;i<n;i++){
           const l=lo+span*(i+.022)/n,r=lo+span*(i+.978)/n;
           const w=r-l,m=(r+l)/2;
+          if(shelf&&m>a&&m<b)continue;
           const drawers=n<=2||i===0||i===n-1;
           if(drawers){
             const mid=(top+.06)/2;
@@ -451,6 +464,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
               plank(l,r,.045,.099,z,h,oak,cap);
               const center=(z+h)*.5;
               if(fine){
+                plank(l+w*.022,r-w*.022,.036,.048,z+.015,h-.015,oak,cap,1.035);
                 for(const x of [m-w*.122,m+w*.122])plank(x-w*.017,x+w*.017,.011,.05,center-.011,center+.011,pull,gilded);
                 plank(m-w*.154,m+w*.154,.002,.023,center-.014,center+.014,pull,gilded);
               }
@@ -463,10 +477,13 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
           }
         }
         plank(lo,hi,.025,1,top-.044,top-.033,pull,gilded);
-        plank(lo,hi,0,1,top-.032,top,oak,cap);
-        if(fine&&span*run>depth*1.32){
-          plank(lo+span*.04,hi-span*.04,.092,.936,top,top+.001,edge,edge);
-          plank(lo+span*.045,hi-span*.045,.109,.917,top+.001,top+.002,leather,leather);
+        const stoneTop=material(blue?[202,219,241]:[225,211,188],'stone');
+        plank(lo,hi,0,1,top-.032,top,n<=2?oak:stoneTop,n<=2?cap:stoneTop);
+        if(fine&&cut&&span*run>depth*1.32){
+          const pad=Math.min(span*.75,.90*depth/run);
+          const x=lo+(span-pad)*.5;
+          plank(x,x+pad,.092,.936,top,top+.001,edge,edge);
+          plank(x+pad*.015,x+pad*.985,.109,.917,top+.001,top+.002,leather,leather);
         }
       };
       if(cut){
@@ -506,58 +523,170 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   // Extrude rounded ceramic shells with a recessed bowl. Only horizontal
   // dimensions come from the drawing. Keep utility sinks independent.
   function fixture([a,b,c,d]:Point[],kind:'baths'|'basins'|'toilets'|'bidets'|'serviceSinks',tap?:{u:number;v:number},rectangular=false,hand=false,fitted=false,wallTap=false){
-    if([a,b,c,d].every(p=>p.x<0)||[a,b,c,d].every(p=>p.x>width)||
-       [a,b,c,d].every(p=>p.y<0)||[a,b,c,d].every(p=>p.y>height+rise))return;
-    if(kind==='basins'||kind==='serviceSinks')return basin([a,b,c,d],kind,rectangular,hand,fitted,wallTap);
-    const wc=kind==='toilets',bidet=kind==='bidets',tub=kind==='baths';
+    const q=[a,b,c,d];
+    if(q.some(p=>!p||!Number.isFinite(p.x+p.y))||!(sine>0&&rise>0)||
+       q.every(p=>p.x<0)||q.every(p=>p.x>width)||q.every(p=>p.y<0)||q.every(p=>p.y>height+rise)||
+       Math.abs((b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x))<.001)return;
+    if(kind==='basins'||kind==='serviceSinks')return basin(q,kind,rectangular,hand,fitted,wallTap);
+    const wc=kind==='toilets',tub=kind==='baths';
     const porcelain=material(blue?[191,210,239]:[225,233,235],'ceramic');
+    const glaze=material(blue?[222,236,255]:[248,249,246],'ceramic');
     const bowl:RGB=blue?[163,192,226]:[175,196,202];
     const chrome=material(blue?[105,140,188]:[121,146,153],'metal');
-    const pos=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
-    const depth=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
+    const nickel=material(blue?[175,207,242]:[200,215,220],'metal');
+    const seal:RGB=blue?[73,99,148]:[76,91,99];
+    const span=(p:Point,r:Point)=>Math.hypot(p.x-r.x,(p.y-r.y)/sine);
+    const w=span(a,b),h=span(a,d),size=Math.min(w,h);
+    const fine=detail&&size>24,close=fine&&size>80;
     const measured=tub?levels:undefined;
     const top=measured?measured.tubRim:!tub?.154:fitted?.56*unit:.20;
-    const recess=measured?.wetUnit?measured.wetUnit*.03:fitted?.03*unit:.036;
-    const base=0;
+    // Keep the entire well above the surround, including at a low ceiling.
+    const recess=measured?measured.wetUnit*.03:fitted?.03*unit:.036;
     const hardware=measured?measured.wetUnit*defaultCeiling:1;
-    const above=(offset:number)=>measured?Math.min(1,top+offset*hardware):top+offset;
-    const n=detail?32:12;
-    const ring=(radius:number,z:number,round:number)=>{
-      const power=(x:number)=>Math.sign(x)*Math.abs(x)**round;
-      return Array.from({length:n},(_,i)=>{
-        const t=2*Math.PI*i/n;
-        const p=pos(.5+.49*radius*power(Math.cos(t)),(wc?pan.center:.5)+(wc?pan.radius:.49)*radius*power(Math.sin(t)));
-        return {...p,y:p.y-z*rise,z:z*rise};
+    const above=(offset:number)=>Math.min(1,top+offset*hardware);
+    const at=(u:number,v:number,z:number):Face=>{
+      const p=quadAt(q,u,v);
+      return {x:p.x,y:p.y-z*rise,z:z*rise};
+    };
+    const n=close?48:fine?32:12;
+    const oval=(u:number,v:number,rx:number,ry:number,z:number,power=1,count=n)=>{
+      const signed=(x:number)=>Math.sign(x)*Math.abs(x)**power;
+      return Array.from({length:count},(_,i)=>{
+        const t=i*2*Math.PI/count;
+        return at(u+rx*signed(Math.cos(t)),v+ry*signed(Math.sin(t)),z);
       });
     };
-    const join=(lower:Face[],upper:Face[],color:RGB,flat:boolean)=>{
-      for(let i=0;i<n;i++){
-        const j=(i+1)%n;
-        face([lower[i],lower[j],upper[j],upper[i]],color,flat?1:.91+.08*Math.sin(2*Math.PI*i/n),flat);
+    const join=(lower:Face[],upper:Face[],color:RGB,shade:number,contrast:number)=>{
+      for(let i=0;i<lower.length;i++){
+        const j=(i+1)%lower.length;
+        const t=(i+.5)*2*Math.PI/lower.length;
+        face([lower[i],lower[j],upper[j],upper[i]],color,shade+contrast*Math.sin(t-.73),true);
       }
     };
-    const rim=ring(1,top,wc?1:bidet?.82:.38);
-    const lip=ring(wc?.66:.79,top,tub?.57:1);
-    const well=ring(wc?.42:.66,top-recess,tub?.57:1);
-    join(ring(wc||bidet?pan.foot:.92,base,wc||bidet?1:.38),rim,porcelain,false);
-    face(well,bowl,1,true);
-    join(well,lip,porcelain,false);
-    join(lip,rim,crown,true);
-    if(wc){
-      strip(pos(tank.left,tank.center),pos(tank.right,tank.center),depth*tank.depth,0,.285,porcelain,crown);
-      strip(pos(.44,tank.center),pos(.56,tank.center),depth*.05,.285,.289,chrome,chrome);
-    }else if(tub&&tap){
-      const {u,v}=tap,unit=Math.min(depth,Math.hypot(a.x-b.x,(a.y-b.y)/sine));
-      const x=u<.5?.046:.954,y=v<.5?.046:.954;
-      strip(pos(x-.06,y),pos(x+.06,y),unit*.105,above(-.03),above(.048),chrome,chrome);
-      strip(pos(x,y),pos(u,v),unit*.065,above(.038),above(.052),chrome,chrome);
-      strip(pos(.46,.5),pos(.54,.5),unit*.065,top-recess,top-recess+.007*hardware,chrome,chrome);
-    }else{
-      if(!wallTap){
-        strip(pos(.455,.085),pos(.545,.085),depth*.075,top,above(.035),chrome,chrome);
-        strip(pos(.47,.165),pos(.53,.165),depth*.19,above(.025),above(.035),chrome,chrome);
+    const disk=(u:number,v:number,r:number,z:number,c:RGB)=>
+      face(oval(u,v,r*size/w,r*size/h,z,1,fine?16:8),c,1,true);
+    const cylinder=(u:number,v:number,r:number,lo:number,hi:number)=>{
+      const section=(z:number)=>oval(u,v,r*size/w,r*size/h,z,1,fine?14:6);
+      const cap=section(hi);
+      join(section(lo),cap,chrome,1.08,.38);
+      face(cap,nickel,1,true);
+      if(fine)disk(u,v,r*.79,hi,glaze);
+    };
+    const outer=wc?1:tub?.38:.80;
+    const ring=(radius:number,z:number,power=outer)=>
+      oval(.5,wc?pan.center:.5,.49*radius,(wc?pan.radius:.49)*radius,z,power);
+    const foot=ring(tub?.91:pan.foot,0,tub?outer:1);
+    const base=ring(tub?.928:.66,top*.095,tub?outer:1);
+    const waist=ring(tub?.962:.69,top*(tub?.78:.49));
+    const shoulder=ring(.986,top*.86);
+    const rim=ring(1,top*.956),edge=ring(.986,top);
+    if(fine){
+      join(foot,base,porcelain,.76,.10);
+      join(base,waist,porcelain,.86,.10);
+      join(waist,shoulder,porcelain,.87,.12);
+      join(shoulder,rim,glaze,.91,.08);
+    }else join(foot,rim,porcelain,.85,.11);
+    join(rim,edge,glaze,.97,.07);
+    const lipRadius=wc?.66:tub?.79:.764;
+    const inside=(radius:number,z:number)=>tub||wc?ring(radius,z,tub?.57:1):
+      oval(.5,.568,.49*radius,.423*radius,z,.85);
+    const lip=inside(lipRadius,top),well=inside(wc?.42:.66,top-recess);
+    join(lip,edge,glaze,1,.026);
+    if(fine){
+      const cove=inside(lipRadius*.956,top-recess*.28);
+      join(lip,cove,porcelain,.93,.12);
+      join(cove,well,porcelain,.84,.12);
+      // A soft edge reflection leaves the middle of the water plane clear.
+      const surface=inside(wc?.378:.616,top-recess);
+      join(well,surface,bowl,.97,.11);
+      face(surface,bowl,1,true);
+      if(close){
+        const tint:RGB=blue?[182,207,238]:[202,219,222];
+        const halo=inside(wc?.385:.623,top-recess);
+        for(const start of [4,27])for(let i=start;i<start+6;i++){
+          face([surface[i],surface[i+1],halo[i+1],halo[i]],tint,.94+.067*Math.sin((i-start)*.59),true);
+        }
       }
-      strip(pos(.46,.31),pos(.54,.31),depth*.04,top-recess,measured?Math.min(top,top-recess+.006*hardware):top-recess+.006,chrome,chrome);
+    }else face(well,bowl,1,true);
+    if(!fine)join(lip,well,porcelain,.88,.09);
+    if(wc){
+      // A separate ring leaves the opening clear. The first edge backs
+      // onto the wall, so the hinges always sit next to the cistern.
+      // A low ceramic bridge ties the foot and hinge plate to the tank.
+      panel(subQuad(q,.339,.187,.661,.346),.026,.144,porcelain,porcelain);
+      panel(subQuad(q,.263,.206,.737,.334),.141,.154,porcelain,glaze);
+      const seat=(r:number,z:number)=>oval(.5,pan.center,.49*r,pan.radius*r,z,.96);
+      const bottom=seat(.944,.156),roll=seat(.953,.165),lid=seat(.927,.169);
+      const hole=seat(.69,.169);
+      join(seat(.90,.154),bottom,seal,.94,.06);
+      join(bottom,roll,porcelain,.86,.11);
+      join(roll,lid,glaze,.97,.08);
+      join(lid,hole,crown,1,.02);
+      join(hole,seat(.66,.156),porcelain,.89,.12);
+      if(fine){
+        for(const u of [.318,.682]){
+          cylinder(u,.272,.042,.154,.160);
+          strip(quadAt(q,u,.271),quadAt(q,u,.326),size*.044,.158,.164,chrome,nickel);
+        }
+      }
+      const cistern=(r:number,z:number)=>oval(.5,tank.center,(tank.right-tank.left)*.5*r,
+        tank.depth*.5*r,z,.31,fine?24:8);
+      join(cistern(.95,0),cistern(.92,.151),porcelain,.85,.09);
+      join(cistern(.92,.151),cistern(.98,.163),porcelain,.9,.09);
+      join(cistern(.98,.163),cistern(.985,.272),glaze,.91,.08);
+      join(cistern(.985,.272),cistern(.985,.275),chrome,.94,.08);
+      join(cistern(.985,.275),cistern(1,.282),porcelain,.93,.05);
+      const cap=cistern(.974,.285);
+      join(cistern(1,.282),cap,glaze,.96,.08);
+      face(cap,crown,1,true);
+      face(oval(.5,tank.center,.092,.04,.286,.65,16),chrome,1,true);
+      if(fine){
+        disk(.466,tank.center,.04,.288,nickel);
+        disk(.547,tank.center,.029,.289,glaze);
+      }
+      return;
+    }
+    const corner=tub&&tap&&Number.isFinite(tap.u+tap.v)&&tap.u>.035&&tap.u<.965&&tap.v>.035&&tap.v<.965?tap:undefined;
+    const u=corner?(corner.u<.5?.09:.91):.5;
+    const v=corner?(corner.v<.5?.09:.91):tub?.074:.105;
+    const end=corner??{u:.5,v:tub?.265:.355};
+    const longU=w>h;
+    const side=corner&&(longU?u:v)>.5?1:-1;
+    const drainU=tub&&longU?.5+side*.208:.5;
+    const drainV=tub?(longU?.5:.5+side*.208):.417;
+    const water=top-recess;
+    disk(drainU,drainV,.048,water+recess*.025,seal);
+    disk(drainU,drainV,.039,water+recess*.046,nickel);
+    if(fine)disk(drainU,drainV,.029,water+recess*.06,chrome);
+    if(tub&&fine){
+      // Place the overflow just inside the sloped wall at the tap end.
+      // Its chrome flange follows the well, never the outer deck.
+      const notch=(r:number,t:number,z:number)=>longU?at(.5+side*r,.5+t,z):at(.5+t,.5+side*r,z);
+      const slot=(s:number,r:number,offset:number,color:RGB)=>{
+        const outline=Array.from({length:16},(_,i)=>{
+          const a=Math.PI*i/8,d=r*Math.sin(a);
+          return notch(.353+d*.013-offset,s*Math.cos(a),water+recess*(.65+d*.19));
+        });
+        face(outline,color,1,true);
+      };
+      slot(.05,1,0,nickel);
+      slot(.038,.6,.004,seal);
+    }
+    if(wallTap)return;
+    // Keep the mounting flange inside the printed outline, even at a
+    // corner. The end of the spout uses the original detected tip.
+    const r=tub?.021:.033,baseZ=above(tub?.042:.045),high=above(tub?.052:.054);
+    cylinder(u,v,r*1.65,top-.004,above(.006));
+    cylinder(u,v,r,above(.006),high);
+    const p=quadAt(q,u,v),tip=quadAt(q,end.u,end.v);
+    strip(p,tip,size*r*1.67,baseZ,high,chrome,nickel);
+    cylinder(end.u,end.v,r*.86,above(tub?.029:.031),high);
+    if(fine){
+      strip(p,tip,size*r*.94,high,above(tub?.053:.055),nickel,glaze);
+      if(!tub){
+        cylinder(.586,.105,.023,above(.021),above(.05));
+        strip(p,quadAt(q,.586,.105),size*.03,above(.029),above(.036),chrome,nickel);
+      }
     }
   }
   // A numbered flight has an observed direction. Fit all treads inside
