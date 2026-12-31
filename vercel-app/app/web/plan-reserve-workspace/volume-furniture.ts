@@ -3,13 +3,14 @@ import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligence';
 import { insideRoom } from './volume-geometry';
 import { fitBedFrames, type BedContext } from './volume-bed-frames';
+import { outlineBeds } from './volume-outline-beds';
 import { dashedMattress } from './volume-bed-dashes';
 
 type Patch=Point & { area:number; xx:number; xy:number; yy:number };
 
 // Look for enclosed, bright rectangular interiors. Keep second moments so
 // that pillow alignment is measured in raster space even on rotated sheets.
-function patches(ink:Uint8Array,w:number,h:number,polygons:Point[][],seen:Uint8Array,queue:Int32Array) {
+function patches(ink:Uint8Array,w:number,h:number,polygons:Point[][],seen:Uint8Array,queue:Int32Array,outlines?:Patch[]) {
   // Restrict the flood to observed geometry. An artificial crop boundary
   // is never counted as a drawn mattress or pillow edge.
   seen.fill(2);
@@ -26,6 +27,9 @@ function patches(ink:Uint8Array,w:number,h:number,polygons:Point[][],seen:Uint8A
   const max=Math.min(4900,Math.max(w,h)**2*.0012);
   for(const patch of clearRegions(seen,w,queue,24,max)){
     const {xx,xy,yy,area:tail}=patch;
+    // Keep larger regions from the untouched ink for the outline-only
+    // convention. Their aspect can be nearly square, unlike a pillow.
+    if(outlines&&outlines.length<=192&&tail>=700&&Math.min(xx,yy)>30)outlines.push(patch);
     const spread=Math.hypot(xx-yy,2*xy);
     const aspect=(xx+yy+spread)/Math.max(.01,xx+yy-spread);
     if(aspect<1.6 || aspect>8)continue;
@@ -44,11 +48,11 @@ export function traceBeds(raster:SheetPixels,rooms:PlanFeature[],footprints?:Poi
 export function traceBeds(raster:SheetPixels,rooms:PlanFeature[],footprints:Point[][],context:BedContext):ReturnType<typeof fitBedFrames>;
 export function traceBeds(raster:SheetPixels,rooms:PlanFeature[],footprints:Point[][]=[],context?:BedContext) {
   const frames:Point[][]|undefined=context?[]:undefined;
-  const beds=detectBeds(raster,rooms,footprints,frames);
+  const beds=detectBeds(raster,rooms,footprints,frames,context);
   return context&&frames?fitBedFrames(beds,frames,context):beds;
 }
 
-function detectBeds(raster:SheetPixels,rooms:PlanFeature[],footprints:Point[][],frames?:Point[][]):Point[][] {
+function detectBeds(raster:SheetPixels,rooms:PlanFeature[],footprints:Point[][],frames?:Point[][],context?:BedContext):Point[][] {
   const {pixels,width:w,height:h}=raster;
   const polygons=rooms.filter(room=>room.kind==='room'&&!room.axis && room.polygon && room.polygon.length>=3 &&
     room.polygon.length<=512 && room.polygon.every(p=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100))
@@ -69,7 +73,8 @@ function detectBeds(raster:SheetPixels,rooms:PlanFeature[],footprints:Point[][],
   }
   const accepted:Point[][]=[];
   const budget={remaining:2200,frames:64,dashed:240};
-  const scan=(mask:Uint8Array)=>matchBeds(patches(mask,w,h,areas,seen,queue),
+  const outlines:Patch[]=[];
+  const scan=(mask:Uint8Array)=>matchBeds(patches(mask,w,h,areas,seen,queue,mask===ink&&context?outlines:undefined),
     w,h,ink,tone,polygons,rings,accepted,budget,frames);
   scan(ink);
   // A black dashed axis can split two pale pillows. Allow an independent
@@ -105,6 +110,7 @@ function detectBeds(raster:SheetPixels,rooms:PlanFeature[],footprints:Point[][],
     }
   }
   if(changed&&budget.remaining>0)scan(cleaned);
+  if(context&&!accepted.length&&!frames?.length)return outlineBeds(outlines,tone,w,h,rooms,context);
   return accepted;
 }
 

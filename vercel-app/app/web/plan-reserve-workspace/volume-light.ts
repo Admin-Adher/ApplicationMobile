@@ -460,6 +460,26 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     panel(points,0,base,blue?[186,203,225]:[211,199,181],stone);
     panel(points,base,top,stone,stone);
   }
+  // The footprint comes from the drawing. The shelves and the low work
+  // surface are visual conventions and carry no measured elevation.
+  function serviceModule(q:Point[],shelf:boolean){
+    const dark:RGB=blue?[91,117,166]:[90,111,118];
+    const steel:RGB=blue?[161,186,222]:[164,180,180];
+    const top:RGB=blue?[204,218,244]:[212,222,221];
+    const h=Math.min(.76,(shelf?1.72:.88)*unit);
+    if(shelf){
+      for(const s of [.035,.88])for(const t of [.035,.88])
+        panel(subQuad(q,s,t,s+.085,t+.085),0,h,dark,steel);
+      for(const f of [.09,.37,.65,.93]){
+        panel(q,h*f,h*(f+.05),steel,top);
+      }
+    }else{
+      panel(subQuad(q,.08,.08,.92,.92),0,h*.14,dark,steel);
+      panel(subQuad(q,.025,.025,.975,.975),h*.14,h*.9,steel,top);
+      panel(q,h*.9,h*.96,dark,steel);
+      panel(q,h*.96,h,steel,top);
+    }
+  }
   function wallPanel(points:Point[]){panel(points,0,1,white,crown);}
   function backing(points:Point[]){
     panel(points,levels?.headboardBase??0,levels?.headboard??.32,
@@ -888,7 +908,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {platform,strip,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
+  return {platform,strip,serviceModule,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -903,7 +923,7 @@ function rings(paths:Point[][]) {
 }
 
 export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:number,h:number,
-  padX:number,padY:number,focus:string|undefined,assembled:boolean,moving:boolean,inspectStair?:number) {
+  padX:number,padY:number,focus:string|undefined,assembled:boolean,moving:boolean,inspectStair?:number,cutaway=false) {
   if(!(w>0 && h>0 && scene.length && typeof Path2D!=='undefined'))return false;
   const scale=Math.min(moving ? .92 : 1.9,Math.sqrt((moving?600000:2100000)/(w*h)),4096/Math.max(w,h));
   const width=Math.ceil(w*scale),height=Math.ceil(h*scale);
@@ -1112,7 +1132,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
     }
     if(!moving){
-      if(f.kitchens?.length||f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||vanities.length||f.toilets.length||f.bidets.length||f.wardrobes?.length||f.nightstands?.length||f.consoles?.length||f.bayCabinets?.length||f.benches?.length){
+      if(f.equipment?.length||f.racks?.length||f.kitchens?.length||f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||vanities.length||f.toilets.length||f.bidets.length||f.wardrobes?.length||f.nightstands?.length||f.consoles?.length||f.bayCabinets?.length||f.benches?.length){
         ctx.save();
         ctx.shadowColor='rgba(68,49,33,.42)';
         ctx.shadowOffsetY=scale*rise*.055;
@@ -1130,7 +1150,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         for(const chair of [...f.armchairs,...f.sideTables])lounge.push(inset(chair,.59));
         ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...vanities.map(r=>inset(r,.8)),
           ...f.toilets.flatMap(q=>panContact(q,true)),...f.bidets.flatMap(q=>panContact(q,false)),...f.beds,
-          ...lounge,...f.loungers,...f.chairs,...f.coffeeTables]));
+          ...lounge,...f.equipment??[],...f.racks??[],...f.loungers,...f.chairs,...f.coffeeTables]));
         ctx.restore();
       }
       // Low sun, broad sky and contact occlusion. Clip the shadows to the
@@ -1191,8 +1211,11 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         mesh.strip(a,b,g*.75,.24,.27,blue?[164,182,214]:[194,182,163],undefined,g*.32);
       }
       for(const {a,b} of f.rails)mesh.strip(screen(a),screen(b),gauge*scale*.72,0,.12);
-      for(const {a,b,square} of f.posts)mesh.post(screen(a),screen(b),gauge*scale,square);
-      for(const {a,b,panels} of f.sliders)mesh.slider(screen(a),screen(b),gauge*scale,panels);
+      for(const q of f.equipment??[])mesh.serviceModule(q.map(screen),false);
+      for(const q of f.racks??[])mesh.serviceModule(q.map(screen),true);
+      if(!cutaway)for(const {a,b,square} of f.posts)mesh.post(screen(a),screen(b),gauge*scale,square);
+      if(cutaway)for(const {a,b} of [...f.sliders,...f.posts])mesh.strip(screen(a),screen(b),gauge*scale*.72,0,.12);
+      else for(const {a,b,panels} of f.sliders)mesh.slider(screen(a),screen(b),gauge*scale,panels);
       for(const {a,b} of f.thresholds)mesh.strip(screen(a),screen(b),gauge*scale,0,.022,[207,206,205],[222,221,219]);
       for(const [i,stair] of f.stairs.entries()){
         const run=f.stairRuns[i];
@@ -1257,7 +1280,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         }))continue;
         mesh.strip(screen(a),screen(b),gauge*scale*.32,0,.012,[184,178,171],[199,195,189]);
       }
-      for(const q of f.caseworkLinings??[])mesh.wallPanel(q.map(screen));
+      if(!cutaway)for(const q of f.caseworkLinings??[])mesh.wallPanel(q.map(screen));
       for(const q of f.headboardBackings??[])mesh.backing(q.map(screen));
       for(const bed of f.beds)mesh.bed(bed.map(screen));
       for(const {main,side} of sofaGroups(f.sofas)){
@@ -1272,15 +1295,15 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);
       for(const [i,table] of tables.entries())mesh.diningTable(table,f.squareTables?.some(q=>
         q.every((p,j)=>p.x===f.tables[i][j].x&&p.y===f.tables[i][j].y)));
-      for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
+      if(!cutaway)for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
       const cap=wallEnds([...f.doors,...f.passages,...f.halls,...f.sideAccess,...f.suiteAccess,...f.slidingAccess,
         ...f.sliders,...f.openings,...f.panelTracks],f.tilt,gauge*scale,f.walls);
-      for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,1,undefined,undefined,cap(a,b),cap(b,a));
-      for(const {a,b} of f.jambs){
+      for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,cutaway?.12:1,undefined,undefined,cap(a,b),cap(b,a));
+      if(!cutaway)for(const {a,b} of f.jambs){
         mesh.jamb(screen(a),screen(b),gauge*scale);
         mesh.lintel(screen(a),screen(b),gauge*scale);
       }
-      for(const {a,b} of [...f.doors,...f.passages])mesh.doorway(screen(a),screen(b),gauge*scale);
+      if(!cutaway)for(const {a,b} of [...f.doors,...f.passages])mesh.doorway(screen(a),screen(b),gauge*scale);
       mesh.finish();
       part.putImageData(pixels,0,0);
       ctx.save();

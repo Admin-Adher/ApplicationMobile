@@ -1,3 +1,4 @@
+import { ceilingSymbols, sheetPurpose } from './volume-sheet-purpose';
 import { withoutConsoleEdges } from './volume-sofa-groups';
 import { printedHeights, printedScale } from './volume-heights';
 import type { WallTrace as Wall } from './volume-walls';
@@ -307,7 +308,9 @@ export async function sheetGeometry(
     memory.metersPerWidth > 0 ? memory.metersPerWidth : undefined;
   let study:SheetGeometry['study'];
   let withChecks:SheetGeometry['withChecks'];
-  let level:VolumeLevel={...surfaces,id:sheet.planId,label:sheet.label,width:analysis.width,height:analysis.height,rooms,pins,metersPerWidth,printScale:printedScale(analysis),...printedHeights(analysis,true)};
+  const purpose=sheetPurpose(analysis);
+  const ceilingMarks=purpose==='ceiling'?ceilingSymbols(analysis.features,features):undefined;
+  let level:VolumeLevel={...surfaces,...(purpose?{purpose}:{}),...(ceilingMarks?.length?{ceilingMarks}:{}),id:sheet.planId,label:sheet.label,width:analysis.width,height:analysis.height,rooms,pins,metersPerWidth,printScale:printedScale(analysis),...printedHeights(analysis,true)};
   if(raster&&level.footprints?.length){
     const {auditVolume,reviewIdentity,readReview,observe}=await import('./volume-tools');
     const id=owner&&assetId?await reviewIdentity(owner,sheet.projectId,sheet.planId,assetId,

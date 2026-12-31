@@ -335,3 +335,7 @@
 .heightGroup input { flex-shrink:0; font-variant-numeric:tabular-nums; }
 .measure .publishHeights:enabled { color:white; background:#174ab2; }
 .measure button:disabled { opacity:.55; cursor:default; }
+
+.symbols { display:flex; flex-wrap:wrap; gap:4px 10px; }
+.symbols label { flex-basis:100%; }
+.symbols span { display:inline-flex; align-items:center; gap:4px; font-size:12px; }
