@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import type { PlanFeature } from '../lib/copilot/plan-intelligence';
 import {
   acceptsSource, adjacentSheets, combineLevels, floorNumber, sheetGeometry, visibleLevel, volumeRoomAt,
@@ -204,6 +205,25 @@ it.each([false,true])('shares one timeout retry with the legacy registry (file a
   await checked;
   const fileApi='/api/copilot/file', registry='/api/storage/resolve';
   expect(send.mock.calls.map(c=>c[0])).toEqual(spent ? [fileApi,fileApi,registry] : [fileApi,registry,registry]);
+  expect(raw).not.toHaveBeenCalled();
+});
+
+it('opens an adjacent legacy level with one live joint authorization and rejects a different upload without fallback',async()=>{
+  const {readVolumeSheet}=await reader();
+  const older={...sheet,revision:'https://buildtrack-files.example.workers.dev/test/older.pdf',version:JSON.stringify(['today',1])};
+  const digest=createHash('sha256').update(JSON.stringify([older.userId,older.projectId,
+    older.planId,older.revision,older.version,file.assetId])).digest('hex');
+  auth.mockResolvedValue(session);
+  const send=vi.fn(async(_url:string,_init:RequestInit)=>Response.json({...file,sheet:digest}));
+  vi.stubGlobal('fetch',send);
+  expect((await readVolumeSheet(older,signal)).level.rooms).toHaveLength(1);
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0][1].headers).toMatchObject({'X-BuildTrack-Joint':'1'});
+  for(const patch of [{planId:'other'},{projectId:'elsewhere'},{version:'stale'},
+    {revision:older.revision+'.old'}]){
+    await expect(readVolumeSheet({...older,...patch},signal)).rejects.toThrow('FORBIDDEN');
+  }
+  expect(send.mock.calls.map(c=>c[0])).toEqual(Array(5).fill('/api/copilot/file'));
   expect(raw).not.toHaveBeenCalled();
 });
 

@@ -48,7 +48,7 @@ describe('private media priority lanes', () => {
     await tick();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({ refs: [planRef] });
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({ refs: [planRef], webBatch: true });
     expect(media.peekPrivateMediaAccess(planRef)).toMatchObject({ status: 'ready' });
 
     releasePhoto?.();

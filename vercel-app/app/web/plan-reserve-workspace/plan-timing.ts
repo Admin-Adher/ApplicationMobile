@@ -82,7 +82,7 @@ export function overlapsSync(entries:PerformanceEntry[],start:number,end:number)
 
 const fields = ['auth', 'plan', 'resolver', 'visibility', 'sign', 'cfprojection'] as const;
 type Server = Partial<Record<typeof fields[number], number>>;
-type RequestSpan = Span & { server: Server };
+type RequestSpan = Span & { server: Server; joint:boolean };
 type Breakdown = { api?: number; server?: Server; r2?: number; pdfAfterR2?: number; volumeAfterApi?: number };
 type Sample = Readonly<Breakdown & { overlap?:boolean; syncAtClick: boolean; pdf?: number; volume?: number; total?: number }>;
 
@@ -97,7 +97,8 @@ function fileRequest(row: PerformanceEntry, start: number): RequestSpan | undefi
     const metric = entry.serverTiming?.find(item => item.name === key);
     if (metric && Number.isFinite(metric.duration) && metric.duration >= 0) server[key] = Math.round(metric.duration);
   }
-  return { start: entry.startTime, end: entry.startTime + entry.duration, server };
+  return { start: entry.startTime, end: entry.startTime + entry.duration, server,
+    joint:!!entry.serverTiming?.some(item=>item.name==='joint') };
 }
 
 function breakdown(requests: RequestSpan[], transfer: Span | undefined, pdfEnd: number, volumeEnd: number): Breakdown {
@@ -106,9 +107,10 @@ function breakdown(requests: RequestSpan[], transfer: Span | undefined, pdfEnd: 
     times.r2 = Math.round(transfer.end - transfer.start);
     times.pdfAfterR2 = Math.round(pdfEnd - transfer.end);
   }
-  // The joint grant must arrive before either renderer can start. Do not
-  // attribute another action's API time when multiple calls are plausible.
-  const candidates = requests.filter(row => row.end <= Math.min(transfer?.start ?? pdfEnd, volumeEnd));
+  // A streamed grant starts R2 while the 3D response is still in flight.
+  // Keep the two spans independent, never add their overlapping durations.
+  const candidates = requests.filter(row => row.end <= Math.min(pdfEnd, volumeEnd) &&
+    (!transfer || (row.joint ? row.start <= transfer.start : row.end <= transfer.start)));
   if (candidates.length === 1) {
     const [request] = candidates;
     times.api = Math.round(request.end - request.start);

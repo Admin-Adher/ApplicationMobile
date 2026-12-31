@@ -31,7 +31,7 @@ const req = new Request('https://test.invalid/api/copilot/file',{headers:{
   'x-buildtrack-media-protocol':'1','x-buildtrack-plan-catalog':'1',
 }});
 const input = {projectId:'s',planId:'p',lang:'fr',task:'plan'};
-let open: (req:Request, params:typeof input, page:number)=>Promise<any>;
+let open: (req:Request, params:typeof input, page:number, ready?:(file:unknown,timing:string)=>void)=>Promise<any>;
 beforeAll(async()=>{
   const url=pathToFileURL(resolve(import.meta.dirname,'../vercel-app/lib/copilot-opening.ts')).href;
   open=(await import(/* @vite-ignore */ url)).openPlanBundle;
@@ -88,6 +88,28 @@ describe('One authenticated plan opening',()=>{
       stubs.read.mockImplementation(async (request:Request)=>request.url.endsWith('/unit')?
         new Response(null,{status:404}):stored(request.url.endsWith('/detached')?'ff':'12'));
     });
+    it.each(['ok','revoked','unsigned','other-revision','other-org','non-r2','mobile'])(
+      'announces only an independently authorized web PDF (%s)',async mode=>{
+        const {visible,service}=fixture();
+        const ready=vi.fn();
+        const request=joint();
+        request.headers.set('x-buildtrack-volume-extras','1');
+        if(mode==='revoked')visible.plans=[];
+        if(mode==='unsigned')stubs.sign.mockResolvedValueOnce(null);
+        if(mode==='other-revision')service.revision_number++;
+        if(mode==='other-org')service.candidates[0].organization_id='other';
+        if(mode==='non-r2')service.candidates[0].provider='supabase';
+        if(mode==='mobile')request.headers.set('x-buildtrack-client','android');
+        const result=open(request,input,1,ready);
+        if(['revoked','unsigned','other-revision','other-org'].includes(mode))await expect(result).rejects.toThrow();
+        else await result;
+        if(mode!=='ok')expect(ready).not.toHaveBeenCalled();
+        else {
+          const {url,assetId,sheet}=(await result).data;
+          expect(ready).toHaveBeenCalledExactlyOnceWith({url,assetId,sheet},expect.stringContaining('sign;dur='));
+          expect(stubs.sign.mock.invocationCallOrder[0]).toBeLessThan(ready.mock.invocationCallOrder[0]);
+        }
+      });
     it.each(['canonical','legacy'])('binds the signed %s PDF and reads all byte masks alongside heights',async kind=>{
       const {service,visible}=fixture();
       if(kind==='legacy'){

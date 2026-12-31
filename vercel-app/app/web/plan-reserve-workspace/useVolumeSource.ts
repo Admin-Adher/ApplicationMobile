@@ -1,12 +1,13 @@
 'use client';
 
 import { useEffect, useMemo, useState, useRef } from 'react';
-import {afterPdfPaint,launchVolume,type VolumeLaunch,type VolumeRequest} from './volume-launch';
+import {afterPdfPaint,assertJointSheet,launchVolume,type VolumeLaunch,type VolumeRequest} from './volume-launch';
 import {loadPdfJs} from './pdfjs-client';
 import {smallSheet} from './split-pdf';
 import {readTimingPdf,startPlanTiming} from './plan-timing';
 import {volumeReadError} from './volume-text';
 import {foregroundRead} from '../../../lib/plan-read-priority';
+import type {OnJointFile} from '../../../lib/joint-transfer';
 import {requestPlanFile} from '../copilot/plan-file-client';
 import {connectElevation,applyElevation,type ElevationSession} from './volume-elevation-session';
 import type {ShapeSession} from './volume-shape-session';
@@ -87,14 +88,14 @@ async function shapeKey(input:unknown[]){
 
 // The existing PDF reader resolves its own URL. The model always gets a
 // separate live grant and verifies its asset against that reader below.
-async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,token:string,signal:AbortSignal,joint=false){
+async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,token:string,signal:AbortSignal,joint=false,ready?:OnJointFile){
   signal.throwIfAborted();
   return requestPlanFile({task:'plan',projectId,planId,page,lang},{
     'X-BuildTrack-Elevation':'1','X-BuildTrack-Volume-Extras':'1',
     ...(joint?{'X-BuildTrack-Joint':'1'}:{}),
     Authorization:'Bearer '+token,'X-BuildTrack-Client':'web',
     'X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
-  },signal,false);
+  },signal,false,undefined,ready);
 }
 
 export function startVolumeRead(scope:VolumeRequest,options:{resume?:boolean;size?:unknown;syncing?:boolean}={}){
@@ -103,7 +104,7 @@ export function startVolumeRead(scope:VolumeRequest,options:{resume?:boolean;siz
   let release:(()=>void)|undefined;
   void import('./volume-tools').catch(()=>undefined);
   void import('./VolumeViewer').catch(()=>undefined);
-  const launch=launchVolume(scope,sessionFor,(target,token,signal)=>requestVolumeFile(target,token,signal,true),{
+  const launch=launchVolume(scope,sessionFor,(target,token,signal,ready)=>requestVolumeFile(target,token,signal,true,ready),{
     module:loadPdfJs(),download:smallSheet(options.size)?readTimingPdf:undefined,
     accepts:uri=>/^https:\/\/[a-z\d]+(?:\.eu)?\.r2\.cloudflarestorage\.com\//i.test(uri),
   });
@@ -154,10 +155,6 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
     phase?.('geometry');
     result = await sheetGeometry(ticket,part.analysis,{version:0,revisions:[]},[],lang,undefined,part.images?.[0]);
   } else {
-    const [{ preparedPart },{ initialReviews }] = await Promise.all([
-      import('../../../../lib/copilot/prepared-plan'),
-      import('../../../../lib/copilot/plan-initial-reviews'),
-    ]);
     signal.throwIfAborted();
     // One retry shared by the two grant steps for this selection only. Keep the
     // original lifetime and signal, and never replay a successful file request.
@@ -180,14 +177,29 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
     // No PDF or analysis is read here. Retry the normal import on demand.
     if(!memo?.has())void import('./volume-tools').catch(()=>undefined);
     let fromLaunch=false;
-    const file=await readGrant(()=>{
-      const current=ticket.currentUrl?launch?.take(ticket,session.access_token,signal):undefined;
-      fromLaunch=!!current;
-      return current??requestVolumeFile(ticket,session.access_token,signal);
-    });
+    const legacyCompanion=!ticket.currentUrl&&!ticket.revision.startsWith('btmedia://');
+    const jointCompanion=legacyCompanion&&page===1&&!!ticket.version&&legacyPlanRef(ticket.revision);
+    // Let the live grant run alongside the code imports even on a cold tab.
+    const [file,{ preparedPart },{ initialReviews }] = await Promise.all([
+      readGrant(()=>{
+        const current=ticket.currentUrl?launch?.take(ticket,session.access_token,signal):undefined;
+        fromLaunch=!!current;
+        return current??requestVolumeFile(ticket,session.access_token,signal,jointCompanion);
+      }),
+      import('../../../../lib/copilot/prepared-plan'),
+      import('../../../../lib/copilot/plan-initial-reviews'),
+    ]);
     signal.throwIfAborted();
-    const registry=!ticket.currentUrl&&!ticket.revision.startsWith('btmedia://')
-      ? await readGrant(() => companionGrant(ticket,session.access_token,signal)):undefined;
+    // An adjacent level can use the same live upload proof as the split
+    // reader. An older response still requires the separate registry lookup.
+    // Never use a second authorization to recover a mismatched proof.
+    let registry:Awaited<ReturnType<typeof companionGrant>>|undefined;
+    if(jointCompanion&&file.sheet!==undefined){
+      await assertJointSheet(ticket,file);
+      registry={currentUrl:file.url,assetId:file.assetId};
+    }else if(legacyCompanion){
+      registry=await readGrant(() => companionGrant(ticket,session.access_token,signal));
+    }
     signal.throwIfAborted();
     if (registry && registry.assetId!==file.assetId ||
         !acceptsSource(registry?{...ticket,currentUrl:registry.currentUrl}:ticket,file)) throw Error('FORBIDDEN');

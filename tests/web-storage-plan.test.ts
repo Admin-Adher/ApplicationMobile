@@ -197,3 +197,102 @@ describe('Private web plan reads',()=>{
     }
   });
 });
+
+describe('Opt-in web media batches',()=>{
+  const opt={refs:[ref],webBatch:true};
+  const image={...row,resource_type:'photos',resource_id:'photo',asset_id:'pic',object_key:'private/pic.jpg'};
+  it('groups the registry and policy once but checks every linked table as the caller',async()=>{
+    const refs=[ref,'btmedia://pic'];
+    mocks.rpc.mockResolvedValueOnce({data:{...batch,candidates:[row,image]}})
+      .mockResolvedValueOnce({data:{...batch,candidates:[row,image]}});
+    mocks.visible.mockResolvedValueOnce(allowed).mockResolvedValueOnce({data:[]})
+      .mockResolvedValueOnce({data:[]}).mockResolvedValueOnce({data:[{id:'photo'}]});
+    const first=await read({webBatch:true,refs:[' '+ref,ref,'',refs[1]]});
+    expect(first.headers.get('cache-control')).toBe('private, no-store');
+    expect((await first.json()).assets.map((a:{ref:string})=>a.ref)).toEqual([ref]);
+    expect(mocks.session).toHaveBeenCalledTimes(1);
+    expect(mocks.rate).toHaveBeenCalledTimes(1);
+    expect(mocks.rpc).toHaveBeenCalledWith(aggregate,{p_user_id:owner,p_refs:refs});
+    expect(mocks.from.mock.calls).toEqual([['site_plans'],['photos']]);
+    expect(mocks.visible.mock.calls).toEqual([['id',[id]],['id',['photo']]]);
+    expect(mocks.sign).toHaveBeenCalledTimes(1);
+    expect(mocks.sign).toHaveBeenCalledWith(row.object_key,600);
+    const second=await read({webBatch:true,refs});
+    expect((await second.json()).assets.map((a:{ref:string})=>a.ref)).toEqual([refs[1]]);
+    expect(mocks.session).toHaveBeenCalledTimes(2);
+    expect(calls()).toEqual([aggregate,aggregate]);
+    expect(mocks.sign).toHaveBeenCalledTimes(2);
+  });
+  it('preserves actual indirect links and checks the bearer even for platform administrators',async()=>{
+    const indirect={...row,resource_type:'documents',resource_id:'document',organization_id:'other'};
+    const admin={...authority,is_platform_admin:true,organization_id:null,membership_status:null};
+    const data={...batch,authority:admin,candidates:[indirect]};
+    mocks.rpc.mockResolvedValueOnce({data}).mockResolvedValueOnce({data});
+    mocks.visible.mockResolvedValueOnce({data:[{id:'document'}]}).mockResolvedValueOnce({data:[],error:{code:'57014'}});
+    expect((await (await read(opt)).json()).assets).toHaveLength(1);
+    expect((await (await read(opt)).json()).assets).toEqual([]);
+    expect(mocks.from.mock.calls).toEqual([['documents'],['documents']]);
+    expect(mocks.sign).toHaveBeenCalledTimes(1);
+    expect(calls()).toEqual([aggregate,aggregate]);
+  });
+  it('never signs a stray reference, another tenant or an incomplete upload',async()=>{
+    for(const change of [{asset_id:'different'},{organization_id:'different'},{status:'pending'}]){
+      mocks.rpc.mockResolvedValueOnce({data:{...batch,candidates:[{...row,...change}]}});
+      expect((await (await read(opt)).json()).assets).toEqual([]);
+    }
+    expect(mocks.sign).not.toHaveBeenCalled();
+    expect(calls()).toEqual([aggregate,aggregate,aggregate]);
+  });
+  it.each([
+    {response:{error:{code:'57014'}},status:503},
+    {response:{error:{code:'PGRST202'}},status:503},
+    {response:{data:{...batch,authority:null}},status:401},
+    {response:{data:{...batch,authority:{...authority,user_id:'other'}}},status:503},
+    {response:{data:{...batch,authority:{...authority,membership_status:'inactive'}}},status:503},
+    {response:{data:{...batch,control:{enabled:true,details:{minimum_media_protocol:2}}}},status:426},
+    {response:{data:{...batch,candidates:null}},status:503},
+    {response:{data:{...batch,overflow:true}},status:503},
+  ])('does not re-query on an invalid, denied or failed batch #$#',async({response,status})=>{
+    mocks.rpc.mockResolvedValueOnce(response);
+    expect((await read(opt)).status).toBe(status);
+    expect(calls()).toEqual([aggregate]);
+    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.sign).not.toHaveBeenCalled();
+  });
+  it('uses the capped registry only on successful explicit overflow and still checks visibility',async()=>{
+    mocks.rpc.mockResolvedValueOnce({data:{control,authority,overflow:true}});
+    mocks.visible.mockResolvedValueOnce({data:[]});
+    expect((await (await read(opt)).json()).assets).toEqual([]);
+    expect(calls()).toEqual([aggregate,legacy]);
+    expect(mocks.visible).toHaveBeenCalledWith('id',[id]);
+    expect(mocks.sign).not.toHaveBeenCalled();
+  });
+  it('cannot request a batch before authentication or without quota',async()=>{
+    mocks.session.mockResolvedValueOnce({data:{user:null}});
+    expect((await read(opt)).status).toBe(401);
+    expect(mocks.rate).not.toHaveBeenCalled();
+    mocks.rate.mockReturnValueOnce({allowed:false,retryAfterSeconds:5});
+    expect((await read(opt)).status).toBe(429);
+    expect(calls()).not.toContain(aggregate);
+    expect(mocks.visible).not.toHaveBeenCalled();
+    expect(mocks.sign).not.toHaveBeenCalled();
+  });
+  it('requires an explicit boolean and keeps the single-plan hint and native paths',async()=>{
+    await read({...opt,webBatch:'true'});
+    await read(opt,undefined,'android');
+    expect(calls()).toEqual([membership,gate,legacy,membership,gate,legacy]);
+    mocks.rpc.mockClear();
+    mocks.visible.mockResolvedValueOnce({data:[]});
+    expect((await (await read({...opt,planHint:id})).json()).assets).toEqual([]);
+    expect(calls()).toEqual([aggregate]);
+    expect(mocks.visible).toHaveBeenLastCalledWith('id',[id]);
+  });
+  it('cancels the caller-scoped table read before signing',async()=>{
+    const stop=new AbortController();
+    const abortSignal=vi.fn(async(signal:AbortSignal)=>{stop.abort();return allowed;});
+    mocks.visible.mockReturnValueOnce({abortSignal});
+    expect((await read(opt,stop.signal)).status).toBe(499);
+    expect(abortSignal.mock.calls[0][0].aborted).toBe(true);
+    expect(mocks.sign).not.toHaveBeenCalled();
+  });
+});

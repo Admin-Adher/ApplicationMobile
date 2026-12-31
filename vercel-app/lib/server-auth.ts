@@ -28,6 +28,7 @@ export type AuthenticatedRequest = {
   // Result for the current request only, never persisted across calls.
   mediaGate?: PrivateMediaClientGate;
   mediaPlan?: { owner: string; id: string; ref: string; visible: boolean; candidates?: Record<string, any>[] };
+  mediaBatch?: { owner: string; refs: string[]; signal: AbortSignal; candidates?: Record<string, any>[] };
   authority: ServerAuthority;
   token: string;
   supabase: SupabaseClient;
@@ -84,24 +85,29 @@ export async function verifiedBearer(
   return { client, token, authUser };
 }
 
-// The service lookup never grants visibility. Read just the predicted ID
-// with the caller's bearer while the service verifies policy and registry.
-async function readPlanAccess(request: Request, client: SupabaseClient, owner: string,
-  token: string, plan: { id: string; ref: string }) {
-  const caller = createUserScopedClient(token);
-  if (!caller || request.signal.aborted) throw new Error('Plan access unavailable');
-  const registry = client.rpc('server_read_media_batch', { p_user_id: owner, p_refs: [plan.ref] });
-  const visibility = caller.from('site_plans').select('id').in('id', [plan.id]);
+type WebMediaLookup = { id: string; ref: string } | { refs: string[] };
+
+// Only an exact plan hint can predict the RLS query. Other web batches
+// still verify the actual linked rows under the caller's bearer afterwards.
+async function readMediaAccess(request: Request, client: SupabaseClient, owner: string,
+  token: string, lookup: WebMediaLookup) {
+  const plan = 'id' in lookup ? lookup : undefined;
+  const refs = 'refs' in lookup ? lookup.refs.slice() : [lookup.ref];
+  const caller = plan ? createUserScopedClient(token) : undefined;
+  if ((plan && !caller) || request.signal.aborted) throw new Error('Media access unavailable');
+  const registry = client.rpc('server_read_media_batch', { p_user_id: owner, p_refs: refs });
+  const visibility = plan && caller ? caller.from('site_plans').select('id').in('id', [plan.id]) : undefined;
   const [{ data, error }, scoped] = await Promise.all([
     registry.abortSignal?.(request.signal) ?? registry,
-    visibility.abortSignal?.(request.signal) ?? visibility,
+    visibility?.abortSignal?.(request.signal) ?? visibility,
   ]);
-  if (request.signal.aborted || scoped.error) throw new Error('Plan visibility unavailable');
-  const visible = Array.isArray(scoped.data) && scoped.data.length === 1 && scoped.data[0].id === plan.id;
-  const mediaPlan: NonNullable<AuthenticatedRequest['mediaPlan']> = { owner, ...plan, visible };
-  // Only an older schema can use the separate policy checks. Preserve the
-  // live RLS result even then. An explicit overflow needs just the old lookup.
-  if (error?.code === 'PGRST202') return { mediaPlan };
+  if (request.signal.aborted || (plan && (!scoped || scoped.error))) throw new Error('Plan visibility unavailable');
+  const mediaPlan: AuthenticatedRequest['mediaPlan'] = plan ? { owner, ...plan,
+    visible: Array.isArray(scoped?.data) && scoped.data.length === 1 && scoped.data[0].id === plan.id,
+  } : undefined;
+  const mediaBatch: AuthenticatedRequest['mediaBatch'] = plan ? undefined : { owner, refs, signal: request.signal };
+  // Keep the older schema compatibility of the single-plan reader only.
+  if (mediaPlan && error?.code === 'PGRST202') return { mediaPlan, mediaBatch };
   if (error || !data?.control || data.authority === undefined ||
       (data.authority !== null && data.authority?.user_id !== owner)) {
     throw new Error('Plan access unavailable');
@@ -119,23 +125,24 @@ async function readPlanAccess(request: Request, client: SupabaseClient, owner: s
             !row.organization_id || typeof row.object_key !== 'string' || !row.object_key ||
             typeof row.provider !== 'string' || !row.provider))
         throw new Error('Invalid media registry');
-      mediaPlan.candidates = data.candidates;
+      if (mediaPlan) mediaPlan.candidates = data.candidates;
+      if (mediaBatch) mediaBatch.candidates = data.candidates;
     }
   }
-  return { mediaPlan, checks: [{ data: data.authority, error: null }, gate] as const };
+  return { mediaPlan, mediaBatch, checks: [{ data: data.authority, error: null }, gate] as const };
 }
 
 export async function authenticateRequest(
   request: Request,
   client: SupabaseClient | null = createServiceClient(),
   options?: { reportUnavailable?: boolean; checkMediaClient?: boolean;
-    readWebPlan?: (owner: string) => Promise<{ id: string; ref: string } | undefined> },
+    readWebMedia?: (owner: string) => Promise<WebMediaLookup | undefined> },
 ): Promise<AuthenticatedRequest | null> {
   const session = await verifiedBearer(request,client,options);
   if (!session || !client) return null;
   const { token, authUser } = session;
-  const plan = options?.checkMediaClient ? await options.readWebPlan?.(authUser.id) : undefined;
-  const combined = plan ? await readPlanAccess(request, client, authUser.id, token, plan) : undefined;
+  const lookup = options?.checkMediaClient ? await options.readWebMedia?.(authUser.id) : undefined;
+  const combined = lookup ? await readMediaAccess(request, client, authUser.id, token, lookup) : undefined;
   // After verifying the bearer, these checks have no data dependency.
   // Wait for both before the caller can load any private plan or issue.
   const [{ data, error }, mediaGate] = combined?.checks ?? await Promise.all([
@@ -149,7 +156,8 @@ export async function authenticateRequest(
   return {
     token,
     ...(mediaGate ? { mediaGate } : {}),
-    ...(combined ? { mediaPlan: combined.mediaPlan } : {}),
+    ...(combined?.mediaPlan ? { mediaPlan: combined.mediaPlan } : {}),
+    ...(combined?.mediaBatch ? { mediaBatch: combined.mediaBatch } : {}),
     supabase: client,
     authority: {
       userId: authUser.id,

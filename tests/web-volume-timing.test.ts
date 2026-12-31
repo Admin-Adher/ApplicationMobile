@@ -145,6 +145,20 @@ describe('per-opening breakdown', () => {
     release();
   });
 
+  it('measures simultaneous model and PDF transfers without double counting', async () => {
+    const setTime = setup([resource(endpoint, 120, 470, { serverTiming: [{name:'joint',duration:0}] })]);
+    const clock = startPlanTiming(false);
+    const release = clock.subscribe(vi.fn());
+    setTime(310);
+    await readTimingPdf(pdf, new AbortController().signal);
+    setTime(710);
+    clock.pdf();
+    setTime(730);
+    clock.volume();
+    expect(clock.snapshot()).toMatchObject({api:470,r2:200,total:630,volumeAfterApi:140});
+    release();
+  });
+
   it('uses the buffered observer and actual body read when the resource timeline is full', async () => {
     const setTime = setup([]);
     const observe = vi.fn(), disconnect = vi.fn();

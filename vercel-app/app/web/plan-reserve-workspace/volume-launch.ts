@@ -1,3 +1,4 @@
+import type {OnJointFile} from '../../../lib/joint-transfer';
 import {splitPdf,type SplitPdfOptions} from './split-pdf';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import type { VolumeSheet } from './volume-source';
@@ -5,6 +6,18 @@ import type { VolumeSheet } from './volume-source';
 export type VolumeRequest = Pick<VolumeSheet,'projectId'|'planId'|'version'|'revision'> & { userId:string;lang:Lang;page:number };
 type PlanFile=Awaited<ReturnType<typeof import('../copilot/plan-file-client').requestPlanFile>>;
 type Result={file:PlanFile}|{error:unknown};
+
+// The server issues a joint response only after its bearer-visible drawing
+// and media registry agree. Match the exact local upload, including older
+// references that lack an asset UUID, before either viewer can consume it.
+export async function assertJointSheet(scope:VolumeRequest,{sheet,url,assetId}:Pick<PlanFile,'sheet'|'url'|'assetId'>){
+  if(scope.page!==1 || !scope.version || !assetId || typeof sheet!=='string' || !url.startsWith('https://'))throw Error('FORBIDDEN');
+  const bytes=new TextEncoder().encode(JSON.stringify([scope.userId,scope.projectId,scope.planId,
+    scope.revision,scope.version,assetId]));
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
+    b=>b.toString(16).padStart(2,'0')).join('');
+  if(sheet!==digest)throw Error('FORBIDDEN');
+}
 
 // Keep the *intent* while the existing private media resolver retries. A
 // new identity, a terminal denial or closing the reader clears it. This
@@ -42,7 +55,7 @@ export function afterPdfPaint<T>(delay:number,run:(read:T)=>void) {
 // One grant has its own token, deadline, cancellation and one-shot handoff.
 function grant(scope:VolumeRequest,
   auth:(owner:string,signal:AbortSignal)=>Promise<{access_token:string}>,
-  request:(scope:VolumeRequest,token:string,signal:AbortSignal)=>Promise<PlanFile>,
+  request:(scope:VolumeRequest,token:string,signal:AbortSignal,ready?:OnJointFile)=>Promise<PlanFile>,
   options?:SplitPdfOptions,renewal=false){
   const pdf=options && splitPdf(options);
   const controller=new AbortController();
@@ -67,7 +80,18 @@ function grant(scope:VolumeRequest,
       signal.throwIfAborted();
       token=current.access_token;
       let file:PlanFile;
-      try{file=await request(scope,token,signal);}
+      // Only a mounted, first-page small PDF can start an early transfer.
+      // Keep the bytes private until media() revalidates the final response.
+      const early:OnJointFile|undefined=pdf && options?.download ? async grant=>{
+        signal.throwIfAborted();
+        if(!watching || !task)return;
+        await assertJointSheet(scope,grant);
+        const active=await auth(scope.userId,signal);
+        signal.throwIfAborted();
+        if(!token || active.access_token!==token)throw Error('SESSION');
+        pdf.authorized(grant.url);
+      }:undefined;
+      try{file=early?await request(scope,token,signal,early):await request(scope,token,signal);}
       catch(error){
         signal.throwIfAborted();
         // Only the mounted joint viewer needs this retry. Other readers
@@ -129,14 +153,9 @@ function grant(scope:VolumeRequest,
     const result=await task;
     signal.throwIfAborted();
     if('error' in result)throw result.error;
-    const {url,assetId,sheet}=result.file;
+    const {url,sheet}=result.file;
     if(sheet===undefined&&!renewal)return; // ordinary authorized reader
-    if(!scope.version || !assetId || typeof sheet!=='string' || !url.startsWith('https://'))throw Error('FORBIDDEN');
-    const bytes=new TextEncoder().encode(JSON.stringify([scope.userId,scope.projectId,scope.planId,
-      scope.revision,scope.version,assetId]));
-    const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
-      b=>b.toString(16).padStart(2,'0')).join('');
-    if(sheet!==digest)throw Error('FORBIDDEN');
+    await assertJointSheet(scope,result.file);
     const active=await auth(scope.userId,signal);
     signal.throwIfAborted();
     if(!token || active.access_token!==token)throw Error('SESSION');
