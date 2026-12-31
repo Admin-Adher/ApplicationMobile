@@ -19,8 +19,8 @@ export function bathSurrounds(sheet:SheetPixels,level:VolumeLevel){
   if(level.bathSurrounds?.length||!(scale>=.75&&scale<=1.2&&w>0&&h>0&&w*h===pixels.length)||
       !Number.isInteger(w)||!Number.isInteger(h)||!walls.length||walls.length>512||!rings.length||
       rings.length>128||rings.some(r=>r.length<3||r.length>512||!r.every(valid))||
-      rings.reduce((n,r)=>n+r.length,0)>4096||!tops.length||tops.length>100||
-      !baths.length||baths.length>96||!sinks.length||sinks.length>96)return unchanged;
+      rings.reduce((n,r)=>n+r.length,0)>4096||tops.length>100||
+      !baths.length||baths.length>96||sinks.length>96)return unchanged;
   const fixed=[level.doors,level.passages,level.halls,level.slidingAccess,level.suiteAccess,level.sideAccess,
     level.rails,level.openings,level.sliders,level.thresholds,level.jambs,level.posts,level.panelTracks,
     level.swingPairs].flatMap(a=>a??[]);
@@ -121,6 +121,85 @@ export function bathSurrounds(sheet:SheetPixels,level:VolumeLevel){
       surrounds.push(quad);
       seen.add(bath);
     }
+  }
+  // An independent bath in a three-sided recess has no common seam
+  // with a vanity. Require the printed apron and diagonal hatch before
+  // fitting a low deck. Never move a wall or extend a cabinet here.
+  for(const bath of baths){
+    if(seen.has(bath))continue;
+    const center=px(mid(bath[0],bath[2]));
+    const frames=walls.flatMap(wall=>{
+      const a=px(wall.a),b=px(wall.b),len=Math.hypot(b.x-a.x,b.y-a.y);
+      if(len<30)return [];
+      const u=(b.x-a.x)/len,v=(b.y-a.y)/len;
+      const along=(center.x-a.x)*u+(center.y-a.y)*v;
+      const offset=(center.y-a.y)*u-(center.x-a.x)*v;
+      if(along<14||len-along<14||Math.abs(offset)<6||Math.abs(offset)>16)return [];
+      const sign=Math.sign(offset);
+      const X=(p:Point)=>((px(p).y-a.y)*u-(px(p).x-a.x)*v)*sign;
+      const Y=(p:Point)=>(px(p).x-a.x)*u+(px(p).y-a.y)*v;
+      const [near,front]=span(bath,X),[start,end]=span(bath,Y);
+      if(near<1||near>5||front-near<12||front-near>21||end-start<28||end-start>46||
+         start<.5||len-end<.5||Math.abs(X(bath[0])-X(bath[3]))>.65||
+         Math.abs(X(bath[1])-X(bath[2]))>.65)return [];
+      const point=(x:number,y:number)=>({x:(a.x+u*y-v*x*sign)*100*scale/w,y:(a.y+v*y+u*x*sign)*100*scale/h});
+      return [{wall,X,Y,front,start,end,point,len}];
+    });
+    if(frames.length!==1)continue;
+    const {wall,X,Y,front,start,end,point,len}=frames[0];
+    const returns=walls.flatMap(l=>{
+      const [left,right]=span(ends(l),X),[lo,hi]=span(ends(l),Y);
+      if(left>.15||right<front+1.5||hi-lo>.2)return [];
+      return [{l,y:(lo+hi)*.5,right}];
+    });
+    const head=returns.filter(r=>start-r.y>=1&&start-r.y<=7);
+    const foot=returns.filter(r=>r.y-end>=1&&r.y-end<=7);
+    if(head.length!==1||foot.length!==1)continue;
+    const top=head[0].y,bottom=foot[0].y;
+    if(top<-.1||bottom>len+.1)continue;
+    const tone=(x:number,y:number)=>{
+      const p=point(x,y);
+      if(!valid(p)||p.x>=100||p.y>=100)return 255;
+      const c=pixels[Math.floor(p.y*h/100)*w+Math.floor(p.x*w/100)];
+      return ((c&255)+(c>>>8&255)+(c>>>16&255))/3;
+    };
+    const samples=Array.from({length:32},(_,i)=>(i+.5)/32);
+    if(samples.some(t=>tone(0,top+(bottom-top)*t)>170||tone(front*t,top)>170||
+        tone(front*t,bottom)>170))continue;
+    const step=1/scale,edges:number[]=[];
+    const rows=samples.map(t=>start+step+t*(end-start-2*step));
+    for(let d=front+2*step;d<=Math.min(front+6,head[0].right,foot[0].right);d+=step/4){
+      if(rows.every(y=>tone(d,y)<115&&tone(d+step,y)>195))edges.push(d);
+    }
+    if(!edges.length||edges[edges.length-1]-edges[0]>step)continue;
+    const lip=(edges[0]+edges[edges.length-1])*.5;
+    // At thumbnail resolution the hatch can be only two pixels wide.
+    // Follow at least three distinct strokes into the next column, all
+    // sloping the same way. Parallel outlines alone do not qualify.
+    const hatched=[-1,1].some(dir=>{
+      let n=0,last=-Infinity;
+      for(let y=start+2*step;y<end-2*step;y+=step){
+        if(y-last<2.5*step)continue;
+        const x=lip-2*step,z=y+dir*step;
+        if(tone(x,y)<185&&tone(x,y-step)>193&&tone(x,y+step)>193&&
+           tone(x+step,z)+12<Math.min(tone(x+step,z-step),tone(x+step,z+step))){
+          last=y;n++;
+        }
+      }
+      return n>=3;
+    });
+    if(!hatched)continue;
+    const quad=[point(0,top),point(lip,top),point(lip,bottom),point(0,bottom)];
+    const intersects=(pts:Point[])=>{
+      const [l,r]=span(pts,X),[t,b]=span(pts,Y);
+      return l<lip&&r>0&&t<bottom&&b>top;
+    };
+    if(!quad.every(p=>valid(p)&&rings.reduce((inSlab,r)=>inSlab!==insideRoom(p,r),false))||
+       rings.some(r=>r.some((p,i)=>intersects([p,r[(i+1)%r.length]])))||
+       fixed.some(l=>intersects(ends(l)))||
+       walls.some(l=>l!==wall&&l!==head[0].l&&l!==foot[0].l&&intersects(ends(l)))||
+       [...items,...surrounds].some(q=>q!==bath&&intersects(q)))continue;
+    surrounds.push(quad);
   }
   return {surrounds,walls:trimmed.size?walls.map(l=>trimmed.get(l)??l):walls};
 }

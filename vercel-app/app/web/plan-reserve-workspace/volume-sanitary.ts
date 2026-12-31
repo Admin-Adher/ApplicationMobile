@@ -1,10 +1,11 @@
+import { paleVanities } from './volume-sanitary-vanities';
 import { clearRegions } from './volume-clear-regions';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { closedPans } from './volume-sanitary-wc';
 import { insideRoom } from './volume-geometry';
 
-type Sanitary={baths:Point[][];basins:Point[][];toilets:Point[][];bidets:Point[][]};
+type Sanitary={insetCounters?:Point[][];baths:Point[][];basins:Point[][];toilets:Point[][];bidets:Point[][]};
 type Region=Point & {u:number;v:number;length:number;width:number};
 
 // A fixture's clear bowl may be rotated relative to the sheet. Use its
@@ -319,7 +320,7 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
     if(!quad.every(valid)||![corner(0,0),...quad.map(q=>({x:q.x*.9+p.x*10/w,y:q.y*.9+p.y*10/h}))].every(supported))return;
     return quad;
   }
-  function place(kind:keyof Sanitary,p:Point,u:number,v:number,length:number,width:number){
+  function place(kind:Exclude<keyof Sanitary,'insetCounters'>,p:Point,u:number,v:number,length:number,width:number){
     if(centers.some(q=>Math.hypot(p.x-q.x,p.y-q.y)<width*(kind==='basins' ? .96 : .65))||result[kind].length>=96)return;
     let quad=footprint(p,u,v,length,width);
     if(quad&&kind==='toilets'){
@@ -602,6 +603,16 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
         return d>1.45*p.width&&d<2.25*p.width&&p.u*q.u+p.v*q.v>.99&&
           Math.abs(dx*p.u+dy*p.v)<.15*p.width&&continuous(point(p.x,p.y),point(q.x,q.y));
       }))place('basins',p,p.u,p.v,p.length,p.width);
+    }
+  }
+  if(!result.basins.length){
+    for(const {top,wells} of paleVanities(tone,w,h,footprints)){
+      if(![top,...wells].every(q=>q.every((p,i)=>valid(p)&&supported(p)&&continuous(p,q[(i+1)%4]))))continue;
+      if(footprints.some(r=>r.some(p=>insideRoom(p,top))))continue;
+      if([...result.baths,...result.bidets,...result.toilets,...result.insetCounters??[]].some(q=>
+        q.some(p=>insideRoom(p,top))||top.some(p=>insideRoom(p,q))))continue;
+      result.basins.push(...wells);
+      (result.insetCounters??=[]).push(top);
     }
   }
   return result;

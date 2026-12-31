@@ -337,7 +337,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     strip(a,b,gauge,.91,1);
     const length=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
     const post=Math.min(.09,Math.max(1,gauge*.15)/length);
-    const count=panels===4||panels===5||panels===6?panels:3;
+    const count=panels===2||panels===4||panels===5||panels===6?panels:3;
     for(let i=0;i<=count;i++){
       const t=i/count;
       strip(along(Math.max(0,t-post*.6)),along(Math.min(1,t+post*.6)),gauge*.62,.045,.9,frame,frame);

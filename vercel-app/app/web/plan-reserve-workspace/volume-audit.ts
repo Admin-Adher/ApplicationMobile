@@ -6,6 +6,7 @@ import { exteriorWalks } from './volume-exterior-walks';
 import { edgeReturns } from './volume-edge-returns';
 import { bentReturn } from './volume-bent-return';
 import { loungeGlazing } from './volume-lounge-glazing';
+import { adjacentGlazing } from './volume-adjacent-glazing';
 import { deckPairs } from './volume-deck-pairs';
 import { deckSeats } from './volume-deck-seats';
 import { terraceArmchairs } from './volume-seating';
@@ -222,7 +223,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
   // An inferred pane alone is not evidence that a wall is wrong. Look
   // for two continuous tracks enclosing a changing, partly open channel.
   function proof(line:WallTrace & {panels?:number}){
-    if(![3,4,5,6].includes(line.panels??0)||![.2,.5,.8].every(t=>supported(mix(line.a,line.b,t))))return false;
+    if(![2,3,4,5,6].includes(line.panels??0)||![.2,.5,.8].every(t=>supported(mix(line.a,line.b,t))))return false;
     const {length,ink}=frame(line);
     if(length<40)return false;
     const rows=Array.from({length:17},(_,j)=>{
@@ -1209,9 +1210,10 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       final.level=adjusted;
     }
   }
-  if(!options?.conservative&&!['wall','glazing','slab','outline','evidence'].some(k=>watch.has(k as Kind))){
+  if(!options?.conservative&&!['wall','glazing','slab','outline','evidence'].some(k=>watch.has(k as Kind)))
+  for(const detect of [loungeGlazing,adjacentGlazing]){
     const source=final.level;
-    const tracks=loungeGlazing(sheet,source,supported);
+    const tracks=detect(sheet,source,supported);
     if(tracks&&tracks.sliders.length+(source.sliders?.length??0)<=100){
       const adjusted={...source,structuralWalls:tracks.walls,sliders:[...source.sliders??[],...tracks.sliders]};
       const clear=tracks.sliders.every(({a,b})=>{

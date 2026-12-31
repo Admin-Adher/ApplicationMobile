@@ -142,7 +142,9 @@ export function traceVolumeWalls(raster:SheetPixels, footprints:Point[][], fineI
   let extra=fineInk?.length===w*h?fineInk:undefined;
   if(extra){
     const jambs=traceNetwork(raster,footprints);
-    const openings=traceVolumeOpenings(raster,jambs,footprints);
+    // A possible frame should not become a filled wall, even when
+    // the evidence is too weak to display it as a glazed opening.
+    const openings=traceVolumeOpenings(raster,jambs,footprints,'protect');
     if(openings.length){
       extra=extra.slice();
       const reach=Math.max(5,Math.round(edge*.006));
