@@ -1,3 +1,4 @@
+import {serviceEquipment} from './volume-service-equipment';
 import { insideRoom } from './volume-geometry';
 import { finePartitions, type FineDetail } from './volume-fine-walls';
 import { measuredBays, type Bay } from './volume-bays';
@@ -783,5 +784,70 @@ function floorFromDrawing(raster:SheetPixels | undefined,analysis:PlanAnalysis,r
     const corrected=boundaries(slab,w,h);
     if(corrected.length)detail.restored=corrected;
   }
+  if(detail&&!oblique&&result.length&&!detail.restored&&!fixes?.length&&analysis.lines?.length){
+    const sample=serviceEquipment(raster,analysis.lines,()=>true);
+    if(sample.racks.length>=6&&sample.equipment.length>=6){
+      const adjusted=serviceFloor(raster,slab,analysis.lines,[...sample.racks,...sample.equipment]);
+      if(adjusted)detail.restored=adjusted;
+    }
+  }
   return result;
+}
+
+// Some service rooms are excluded from a floor when the perimeter trace
+// follows an appliance. Only restore contiguous, inked cells bounded by the
+// existing floor and heavy wall strokes, with independent equipment evidence.
+// This runs after tracing so it cannot change the measured wall network.
+export function serviceFloor(sheet:SheetPixels,slab:Uint8Array,lines:PlanAnalysis['lines'],units:Point[][]){
+  const {width:w,height:h,pixels}=sheet,n=w*h;
+  if(!validSize(w,h)||slab.length!==n||pixels.length!==n||units.length<12||units.length>200||
+    !lines.length||lines.length>12000)return;
+  const mask=new Uint8Array(n),tmp=mask.slice(),evidence=mask.slice();
+  for(const quad of units){
+    if(quad.length!==4||!quad.every(p=>p.x>0&&p.x<100&&p.y>0&&p.y<100))return;
+    const x=Math.floor((quad[0].x+quad[2].x)*w/200),y=Math.floor((quad[0].y+quad[2].y)*h/200);
+    evidence[y*w+x]=1;
+  }
+  for(const [x,y,t] of lines)if(/\b(?:VAC[IÍ]O|VOID|HUECO|PATIO|TERRAZA|TERRACE|ROOF|CUBIERTA|JARD[IÍ]N|SHAFT|ESCALERA|STAIR|OPEN TO|ASCENSOR|ELEVATOR|VIDE)\b/i.test(t)){
+    evidence[Math.floor(y*h/100)*w+Math.floor(x*w/100)]=2;
+  }
+  for(let k=0;k<n;k++){
+    const p=pixels[k];
+    if((p&255)+(p>>>8&255)+(p>>>16&255)<252)mask[k]=1;
+  }
+  const pen=Math.round(Math.max(w,h)*.003);
+  filter(mask,tmp,w,pen,true);
+  filter(mask,tmp,w,pen,false);
+  for(let k=0;k<n;k++)if(slab[k])mask[k]=1;
+  const result=slab.slice(),queue=new Uint32Array(2*Math.ceil(w/2)*h);
+  let added=0;
+  components(mask,w,queue,(size,border,used)=>{
+    if(border||size<175||size>.016*n)return;
+    let hits=0,ink=0,contact=0;
+    for(let i=0;i<used;i+=2)for(let k=queue[i];k<queue[i+1];k++){
+      if(evidence[k]===2)return;
+      if(evidence[k])hits++;
+      const p=pixels[k];
+      if((p&255)+(p>>>8&255)+(p>>>16&255)<627)ink++;
+      if(slab[k-1]||slab[k+1]||slab[k-w]||slab[k+w])contact++;
+    }
+    if(!hits||ink<.105*size||contact<.68*Math.sqrt(size)||size>4200*hits||ink>.65*size)return;
+    for(let i=0;i<used;i+=2)result.fill(1,queue[i],queue[i+1]);
+    added+=size;
+  });
+  if(!added||added>n*.06)return;
+  // Include thin, fully enclosed pen seams inside the newly restored area.
+  const next=result.slice();
+  components(next,w,queue,(size,border,used)=>{
+    if(border||size<1||size>n*.002)return;
+    let touches=0,ink=0;
+    for(let i=0;i<used;i+=2)for(let k=queue[i];k<queue[i+1];k++){
+      if(evidence[k]===2)return;
+      if((pixels[k]&255)<145)ink++;
+      if(result[k-1]!==slab[k-1]||result[k+1]!==slab[k+1]||result[k-w]!==slab[k-w]||result[k+w]!==slab[k+w])touches++;
+    }
+    if(touches>=Math.sqrt(size)&&ink>=size*.6)for(let i=0;i<used;i+=2)result.fill(1,queue[i],queue[i+1]);
+  });
+  const corrected=boundaries(result,w,h);
+  if(corrected.length)return corrected;
 }

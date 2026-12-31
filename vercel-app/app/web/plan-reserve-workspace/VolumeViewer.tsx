@@ -1,5 +1,7 @@
 'use client';
 
+import {VolumeCeilingMarks,CeilingMarkIcon} from './VolumeCeilingMarks';
+import {sheetPurposeNote,ceilingMarkLabel} from './volume-sheet-purpose';
 import { sofaGroups } from './volume-sofa-groups';
 import { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {defaultCeiling,heightChoice,type HeightChoice,type HeightError} from './volume-heights';
@@ -230,6 +232,8 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   const [ink,setInk]=useState(false);
   const [showInfo,setShowInfo]=useState(false);
   const [siteLevel,setSiteLevel]=useState<string>();
+  const [showCeiling,setShowCeiling]=useState(true);
+  const [cut,setCut]=useState<{id:string;low:boolean}>();
   const [details,setDetails]=useState(true);
   const [guide,setGuide]=useState(false);
   const [fallback,setFallback]=useState(false);
@@ -304,6 +308,10 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     if(!view?.sofas.length)return view;
     return {...view,sofas:sofaGroups(view.sofas).map(g=>g.outline)};
   },[scene]);
+  const service=!!(current?.equipment.length||current?.racks.length);
+  const cutaway=!assembled&&(cut?.id===activeId?cut.low:service);
+  const wallLabel=lang==='fr'?'Abaisser les murs':lang==='es'?'Bajar los muros':'Lower walls';
+  const purposeNote=sheetPurposeNote(selectedSheet?.purpose,lang);
   const owner=cameraOwner?.owner, sheet=cameraOwner?.sheet;
   const writer=useRef<ReturnType<typeof rememberCamera>|undefined>(undefined);
   const resumed=useRef(false);
@@ -338,14 +346,14 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   },[owner,sheet,camera,current,inspection,floors,width,height,activeId,calibrated,yawOffset,tiltOffset,ceiling,move]);
   const inspect=inspection?.id===activeId&&current?.[inspection.kind][inspection.index]?inspection:undefined;
   const inspectable=(['doors','passages','halls','sideAccess','suiteAccess','slidingAccess','baths','basins','toilets','bidets','sofas','armchairs','serviceSinks','stairs','wardrobes',
-    'nightstands','consoles','bayCabinets','benches','beds','sideTables','lowTables','tables','chairs','loungers','coffeeTables','islands'] as const);
+    'nightstands','consoles','bayCabinets','benches','beds','sideTables','lowTables','tables','chairs','loungers','coffeeTables','islands','equipment','racks','recycling'] as const);
   const featureNames=lang==='fr'?
     {doors:'Porte rétablie',passages:'Passage existant',halls:'Accès de vestibule',sideAccess:'Accès probable à la salle de bains',suiteAccess:'Seuil extérieur probable',slidingAccess:'Passage intérieur probable',baths:'Baignoire',basins:'Vasque',toilets:'WC',bidets:'Bidet',sofas:'Canapé',armchairs:'Fauteuil',serviceSinks:'Évier',stairs:'Escalier',wardrobes:'Armoire',
-      nightstands:'Chevet',consoles:'Meuble long',bayCabinets:'Rangement près de la baie',benches:'Meuble en pied de lit',beds:'Lit',sideTables:'Guéridon',lowTables:'Table basse',tables:'Table',chairs:'Chaise',loungers:'Banquette de terrasse',coffeeTables:'Table de terrasse',islands:'Îlot de cuisine'}:lang==='es'?
+      nightstands:'Chevet',consoles:'Meuble long',bayCabinets:'Rangement près de la baie',benches:'Meuble en pied de lit',beds:'Lit',sideTables:'Guéridon',lowTables:'Table basse',tables:'Table',chairs:'Chaise',loungers:'Banquette de terrasse',coffeeTables:'Table de terrasse',islands:'Îlot de cuisine',equipment:'Module de service',racks:'Rayonnage',recycling:'Module de tri'}:lang==='es'?
     {doors:'Puerta recuperada',passages:'Paso existente',halls:'Acceso de vestíbulo',sideAccess:'Acceso probable al baño',suiteAccess:'Umbral exterior probable',slidingAccess:'Paso interior probable',baths:'Bañera',basins:'Lavabo',toilets:'Inodoro',bidets:'Bidé',sofas:'Sofá',armchairs:'Sillón',serviceSinks:'Fregadero',stairs:'Escalera',wardrobes:'Armario',
-      nightstands:'Mesita de noche',consoles:'Mueble alargado',bayCabinets:'Mueble junto al ventanal',benches:'Mueble al pie de cama',beds:'Cama',sideTables:'Mesa auxiliar',lowTables:'Mesa de centro',tables:'Mesa',chairs:'Silla',loungers:'Asiento de terraza',coffeeTables:'Mesa de terraza',islands:'Isla de cocina'}:
+      nightstands:'Mesita de noche',consoles:'Mueble alargado',bayCabinets:'Mueble junto al ventanal',benches:'Mueble al pie de cama',beds:'Cama',sideTables:'Mesa auxiliar',lowTables:'Mesa de centro',tables:'Mesa',chairs:'Silla',loungers:'Asiento de terraza',coffeeTables:'Mesa de terraza',islands:'Isla de cocina',equipment:'Módulo de servicio',racks:'Estantería',recycling:'Módulo de reciclaje'}:
     {doors:'Restored door',passages:'Existing passage',halls:'Vestibule opening',sideAccess:'Probable bathroom access',suiteAccess:'Probable entry threshold',slidingAccess:'Probable interior passage',baths:'Bathtub',basins:'Basin',toilets:'Toilet',bidets:'Bidet',sofas:'Sofa',armchairs:'Armchair',serviceSinks:'Sink',stairs:'Staircase',wardrobes:'Wardrobe',
-      nightstands:'Bedside unit',consoles:'Long cabinet',bayCabinets:'Window-side cabinet',benches:'Footboard unit',beds:'Bed',sideTables:'Side table',lowTables:'Coffee table',tables:'Table',chairs:'Chair',loungers:'Terrace seat',coffeeTables:'Patio table',islands:'Kitchen island'};
+      nightstands:'Bedside unit',consoles:'Long cabinet',bayCabinets:'Window-side cabinet',benches:'Footboard unit',beds:'Bed',sideTables:'Side table',lowTables:'Coffee table',tables:'Table',chairs:'Chair',loungers:'Terrace seat',coffeeTables:'Patio table',islands:'Kitchen island',equipment:'Service unit',racks:'Shelving unit',recycling:'Recycling unit'};
   const target=inspect&&current?.[inspect.kind][inspect.index];
   const stairIndex=inspect?.kind==='stairs' && current?.stairRuns[inspect.index]?.ascent ? inspect.index:undefined;
   const targetPath=target&&stairIndex===undefined&&(Array.isArray(target)?'M'+target.map(p=>pair(p)).join('L')+'Z':
@@ -374,8 +382,8 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   };
   const selected=current?.markers.find(m=>m.pin.id===selectedPinId);
   const focus=picked?.floor===activeId && picked.pin===selectedPinId ? picked.room : selected?.room;
-  const optional=scene.some(f=>f.cover || f.wardrobes.length || f.nightstands.length || f.consoles.length || f.bayCabinets.length || f.benches.length || f.suiteAccess.length || f.slidingAccess.length || f.baths.length || f.toilets.length || f.bidets.length || f.basins.length || f.islands.length || f.serviceSinks.length || f.passages.length || f.doors.length || f.openings.length || f.sofas.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
-  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],bidets:[],basins:[],panelTracks:[],swingPairs:[],insetCounters:[],bathSurrounds:[],caseworkLinings:[],headboardBackings:[],bathTaps:[],kitchens:[],islands:[],serviceSinks:[],serviceCabinets:[],wardrobes:[],nightstands:[],consoles:[],bayCabinets:[],benches:[],serviceCounters:[],beds:[],sofas:[],armchairs:[],lowTables:[],sideTables:[],rugs:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
+  const optional=scene.some(f=>f.recycling.length || f.equipment.length || f.racks.length || f.cover || f.wardrobes.length || f.nightstands.length || f.consoles.length || f.bayCabinets.length || f.benches.length || f.suiteAccess.length || f.slidingAccess.length || f.baths.length || f.toilets.length || f.bidets.length || f.basins.length || f.islands.length || f.serviceSinks.length || f.passages.length || f.doors.length || f.openings.length || f.sofas.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
+  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],bidets:[],basins:[],panelTracks:[],swingPairs:[],insetCounters:[],bathSurrounds:[],caseworkLinings:[],headboardBackings:[],bathTaps:[],kitchens:[],islands:[],equipment:[],racks:[],recycling:[],serviceSinks:[],serviceCabinets:[],wardrobes:[],nightstands:[],consoles:[],bayCabinets:[],benches:[],serviceCounters:[],beds:[],sofas:[],armchairs:[],lowTables:[],sideTables:[],rugs:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
   const canTrace=scene.some(f=>f.texture);
   const drawing=ink && canTrace;
   const previousCamera=useRef(camera);
@@ -388,7 +396,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     let cancelPaint:(()=>void)|undefined;
     function draw(target:HTMLCanvasElement,quick:boolean) {
       try {
-        if(!paintModel(target,rendered,size.w,size.h,padX,padY,focus,assembled,quick,stairIndex)){
+        if(!paintModel(target,rendered,size.w,size.h,padX,padY,focus,assembled,quick,stairIndex,cutaway)){
           setFallback(true);
           return;
         }
@@ -410,7 +418,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     draw(canvas,moving||changing);
     const id=!moving&&changing ? window.setTimeout(()=>draw(canvas,false),145) : undefined;
     return ()=>{canvas.removeEventListener('contextlost',lost);window.clearTimeout(id);cancelPaint?.();};
-  },[drawing,current,fallback,rendered,size.w,size.h,padX,padY,focus,assembled,moving,camera,onPainted,stairIndex,width,height,inspection]);
+  },[cutaway,drawing,current,fallback,rendered,size.w,size.h,padX,padY,focus,assembled,moving,camera,onPainted,stairIndex,width,height,inspection]);
   const groups=pinGroups(showPins ? current?.markers??[] : selected?[selected]:[],selectedPinId);
   const opened=groups.find(g=>g.pins[0].pin.id===popup);
   const partial=floors.length<levels.length || floors.some(f=>f.partial);
@@ -500,6 +508,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
                 <circle r={2.5} fill={color}/>
               </g>;
             })}
+            {showCeiling&&<VolumeCeilingMarks floor={current} lang={lang} drawing={drawing||fallback}/>}
             {groups.map(({at,pins})=>{
               const chosen=pins[0].pin.id===selectedPinId;
               return <g key={pins[0].pin.id} pointerEvents="none">
@@ -542,6 +551,16 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
             label={selectedSheet.label} lang={lang} manual={!!heights.get(activeId)?.ceilingMeters}
             scaled={!!(selectedSheet.metersPerWidth||selectedSheet.printScale||heights.get(activeId)?.scale)}/>}
           {timing&&<OpenTimes timing={timing} lang={lang}/>}
+          {purposeNote&&<strong>{purposeNote}</strong>}
+          {(service||current.recycling.length>0)&&<span>{lang==='fr'?'Modules estimés d’après les contours du PDF. Fonction et hauteur à confirmer.':
+            lang==='es'?'Módulos estimados según el PDF. Función y altura por confirmar.':
+            'Units estimated from PDF outlines. Function and height need confirmation.'}</span>}
+          {!!current.ceilingMarks?.length&&<div className={css.symbols}>
+            <label><input type="checkbox" checked={showCeiling} onChange={e=>setShowCeiling(e.currentTarget.checked)}/>
+              {lang==='fr'?'Repères de plafond':lang==='es'?'Símbolos de techo':'Ceiling symbols'} ({current.ceilingMarks.length})</label>
+            {showCeiling&&Array.from(new Set(current.ceilingMarks.map(m=>m.kind))).map(kind=>
+              <span key={kind}><CeilingMarkIcon kind={kind}/>{ceilingMarkLabel(kind,lang)} ({current.ceilingMarks?.filter(m=>m.kind===kind).length})</span>)}
+          </div>}
           {quality&&<VolumeReview quality={quality} lang={lang} label={current.label} showing={showing}
             toggle={current.texture?locate:undefined} retry={onRecheck}/>}
           {!fallback&&inspectable.some(k=>current[k].length>0)&&
@@ -550,11 +569,11 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
               {inspectable.map((kind,i)=>{
                 const n=current[kind].length;
                 const name=(lang==='fr'?['Portes rétablies','Passages existants','Accès des vestibules','Accès probables aux salles de bains','Seuils extérieurs probables','Passages intérieurs probables','Baignoires','Vasques','WC','Bidets','Canapés','Fauteuils','Éviers','Escaliers','Armoires',
-                  'Chevets','Meubles longs','Rangements près des baies','Meubles en pied de lit','Lits','Guéridons','Tables basses','Tables','Chaises','Banquettes de terrasse','Tables de terrasse','Îlots de cuisine']:
+                  'Chevets','Meubles longs','Rangements près des baies','Meubles en pied de lit','Lits','Guéridons','Tables basses','Tables','Chaises','Banquettes de terrasse','Tables de terrasse','Îlots de cuisine','Modules de service','Rayonnages','Modules de tri']:
                   lang==='es'?['Puertas recuperadas','Pasos existentes','Accesos de vestíbulos','Accesos probables a baños','Umbrales exteriores probables','Pasos interiores probables','Bañeras','Lavabos','Inodoros','Bidés','Sofás','Sillones','Fregaderos','Escaleras','Armarios',
-                  'Mesitas de noche','Muebles alargados','Muebles junto al ventanal','Muebles al pie de cama','Camas','Mesas auxiliares','Mesas de centro','Mesas','Sillas','Asientos de terraza','Mesas de terraza','Islas de cocina']:
+                  'Mesitas de noche','Muebles alargados','Muebles junto al ventanal','Muebles al pie de cama','Camas','Mesas auxiliares','Mesas de centro','Mesas','Sillas','Asientos de terraza','Mesas de terraza','Islas de cocina','Módulos de servicio','Estanterías','Módulos de reciclaje']:
                   ['Restored doors','Existing passages','Vestibule openings','Probable bathroom entrances','Probable entry thresholds','Probable interior passages','Bathtubs','Basins','Toilets','Bidets','Sofas','Armchairs','Sinks','Staircases','Wardrobes',
-                  'Bedside units','Long cabinets','Window-side cabinets','Footboard units','Beds','Side tables','Coffee tables','Tables','Chairs','Terrace seats','Patio tables','Kitchen islands'])[i];
+                  'Bedside units','Long cabinets','Window-side cabinets','Footboard units','Beds','Side tables','Coffee tables','Tables','Chairs','Terrace seats','Patio tables','Kitchen islands','Service units','Shelving units','Recycling units'])[i];
                 return n?<button key={kind} type="button" onClick={()=>examine(kind)}>{name} ({n})</button>:null;
               })}
             </section>}
@@ -642,6 +661,12 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
           </button>
           <i aria-hidden="true"/>
 
+          {!assembled&&!drawing&&!fallback&&<button type="button" aria-label={wallLabel} title={wallLabel} aria-pressed={cutaway}
+            onClick={()=>setCut({id:activeId,low:!cutaway})}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 19v-5l10-3 8 3v5l-8-3zM13 11v5M12 2v6m-3-3 3 3 3-3"/>
+            </svg><span>{lang==='fr'?'Murs bas':lang==='es'?'Muros bajos':'Low walls'}</span>
+          </button>}
           {canExplode && <button type="button" aria-label={t.exploded} title={t.exploded} aria-pressed={all} onClick={()=>{setExploded(!exploded); closeInspection();}}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
               <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>

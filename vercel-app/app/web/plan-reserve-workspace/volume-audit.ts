@@ -1,3 +1,7 @@
+import { recyclingStations } from './volume-recycling';
+import { recyclingFloor } from './volume-recycling-floor';
+import { dimensionFurniture } from './volume-dimension-furniture';
+import { serviceEquipment } from './volume-service-equipment';
 import { outsideRuns } from './volume-exterior-stairs';
 import { markedArrivals } from './volume-marked-stairs';
 import { trackSlots } from './volume-track-slots';
@@ -8,6 +12,7 @@ import { bentReturn } from './volume-bent-return';
 import { loungeGlazing } from './volume-lounge-glazing';
 import { glazingReturns } from './volume-glazing-returns';
 import { adjacentGlazing } from './volume-adjacent-glazing';
+import { steppedGlazing } from './volume-stepped-glazing';
 import { deckPairs } from './volume-deck-pairs';
 import { deckSeats } from './volume-deck-seats';
 import { terraceArmchairs } from './volume-seating';
@@ -1217,7 +1222,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
     }
   }
   if(!options?.conservative&&!['wall','glazing','slab','outline','evidence'].some(k=>watch.has(k as Kind)))
-  for(const detect of [loungeGlazing,adjacentGlazing]){
+  for(const detect of [loungeGlazing,adjacentGlazing,steppedGlazing]){
     const source=final.level;
     const tracks=detect(sheet,source,supported);
     if(tracks&&tracks.sliders.length+(source.sliders?.length??0)<=100){
@@ -1296,6 +1301,40 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
          [...after.flags.keys()].every(id=>final.flags.has(id))){
         final.level=adjusted;
         final.flags=after.flags;
+      }
+    }
+  }
+  // Independent, local evidence remains usable when a different corner of
+  // a dimension sheet is unresolved. Preserve all earlier review flags.
+  if(options?.lines&&!options.conservative&&!watch.size&&final.level.structuralWalls?.length){
+    const source=final.level;
+    const items=dimensionFurniture(sheet,source,options.lines);
+    if(items.length){
+      const adjusted={...source};
+      const fixed=[...edges,...source.structuralWalls!,...secondary(source).flatMap(a=>a??[]),
+        ...source.sliders??[],...source.jambs??[],...source.posts??[],...source.rails??[]];
+      const occupied=[...stairs,...decks,...furniture.flatMap(k=>k==='rugs'?[]:source[k]??[])];
+      const added=items.filter(({kind,quad})=>{
+        if(!simple(quad)||(adjusted[kind]?.length??0)>=100)return false;
+        const c=center(quad),band=quad.map(p=>mix(p,c,.03));
+        const crosses=({a,b}:WallTrace)=>insideRoom(a,band)||insideRoom(b,band)||
+          band.some((p,i)=>intersects(p,band[(i+1)%4],a,b));
+        if(![c,...band].every(supported)||fixed.some(crosses)||
+          occupied.some(r=>insideRoom(c,r)||r.some((a,i)=>crosses({a,b:r[(i+1)%r.length]}))))return false;
+        adjusted[kind]=[...adjusted[kind]??[],quad];
+        occupied.push(quad);
+        return true;
+      });
+      const next=added.length?measure(adjusted,false):undefined;
+      if(next&&next.flags.size===final.flags.size&&[...next.flags.keys()].every(id=>final.flags.has(id))){
+        final.level=adjusted;
+        for(const {kind,quad} of added){
+          const group=kind==='toilets'?'sanitary':'furniture';
+          const id=group+'/dimension/'+spanId(quad[0],quad[2]);
+          before.flags.set(id,group);
+          before.positions.set(id,center(quad));
+          before.checked++;
+        }
       }
     }
   }
@@ -1388,6 +1427,65 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
           before.positions.set(id,center(q));
           before.checked++;
         });
+      }
+    }
+  }
+  // Fit only inside existing slab rings and do not move a single wall.
+  // Local contour warnings elsewhere on the sheet do not veto a clear bay.
+  if(options?.lines&&!options.conservative&&!watch.size&&!final.level.equipment?.length&&
+     !final.level.racks?.length&&final.level.structuralWalls?.length){
+    const source=final.level;
+    const fixed=[...edges,...source.structuralWalls!,...secondary(source).flatMap(a=>a??[]),
+      ...source.sliders??[],...source.jambs??[]];
+    const occupied=[...furniture.flatMap(k=>source[k]??[]),...source.stairs??[],
+      ...source.decks??[],...source.kitchens?.map(k=>k.top)??[]];
+    const fit=serviceEquipment(sheet,options.lines,q=>{
+      const crosses=(a:Point,b:Point)=>insideRoom(a,q)||insideRoom(b,q)||
+        q.some((p,i)=>intersects(p,q[(i+1)%4],a,b));
+      return q.every(supported)&&supported(center(q))&&!fixed.some(l=>crosses(l.a,l.b))&&
+        !occupied.some(r=>insideRoom(q[0],r)||r.some((a,i)=>crosses(a,r[(i+1)%r.length])));
+    });
+    if(fit.equipment.length||fit.racks.length){
+      final.level={...source,...fit};
+      before.checked+=fit.equipment.length+fit.racks.length;
+    }
+  }
+  // The six apertures, their dividers and the backing must agree before
+  // replacing any mistaken traces. Reject the whole bank on a collision.
+  if(options?.lines&&!options.conservative&&!watch.size&&!final.level.recycling?.length&&
+     final.level.structuralWalls?.length&&final.level.footprints?.length){
+    const source=final.level;
+    const bank=recyclingStations(sheet,source,options.lines);
+    if(bank){
+      const {recycling,walls}=bank;
+      const footprints=recyclingFloor(sheet,source,recycling);
+      const adjusted={...source,structuralWalls:walls,recycling,footprints};
+      const fixed=[...walls,...secondary(source).flatMap(a=>a??[]),...source.sliders??[],...source.jambs??[]];
+      const occupied=[...furniture.flatMap(k=>source[k]??[]),...source.stairs??[],...source.decks??[],
+        ...source.walkways??[],...source.equipment??[],...source.racks??[],...source.kitchens?.map(k=>k.top)??[]];
+      const clear=footprints.length&&footprints.every(simple)&&recycling.every(q=>{
+        const crossed=(a:Point,b:Point)=>insideRoom(a,q)||insideRoom(b,q)||
+          q.some((p,i)=>intersects(p,q[(i+1)%4],a,b));
+        const touches=(r:Point[])=>r.some((a,i)=>crossed(a,r[(i+1)%r.length]));
+        return simple(q)&&footprints.filter(r=>insideRoom(center(q),r)).length%2===1&&
+          !footprints.some(touches)&&!fixed.some(l=>crossed(l.a,l.b))&&
+          !occupied.some(r=>insideRoom(q[0],r)||touches(r));
+      });
+      const next=clear?measure(adjusted,false,false,source.walkways):undefined;
+      if(next&&next.flags.size===final.flags.size&&[...next.flags.keys()].every(id=>final.flags.has(id))){
+        final.level=adjusted;
+        for(const q of recycling){
+          const id='furniture/recycling/'+spanId(q[0],q[2]);
+          before.flags.set(id,'furniture');
+          before.positions.set(id,center(q));
+          before.checked++;
+        }
+        for(const {a,b} of source.structuralWalls!.filter(l=>!walls.includes(l))){
+          const id='wall/recycling/'+spanId(a,b);
+          before.flags.set(id,'wall');
+          before.positions.set(id,mix(a,b,.5));
+          before.checked++;
+        }
       }
     }
   }

@@ -46,7 +46,7 @@ function patches(pixels:Uint32Array,w:number,left:number,top:number,right:number
 
 // A sofa has a clear forepart and separate cushions set back from the
 // front edge. Require both the enclosed cushions and the continuous frame.
-export function traceSeating(sheet:SheetPixels,footprints:Point[][],sliders:WallTrace[]):Seating {
+export function traceSeating(sheet:SheetPixels,footprints:Point[][],sliders:WallTrace[],obstacles?:WallTrace[]):Seating {
   const out:Seating={sofas:[],armchairs:[],lowTables:[],sideTables:[],rugs:[]};
   const {pixels,width:w,height:h}=sheet;
   const valid=(p:Point)=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
@@ -193,7 +193,15 @@ export function traceSeating(sheet:SheetPixels,footprints:Point[][],sliders:Wall
     }
   }
   if(!out.sofas.length){
-    const groups=sectionalCouches(sheet,footprints,onSlab,(l,t,r,b,limit)=>patches(pixels,w,l,t,r,b,1,0,limit));
+    // Preserve a single footprint per seat unless the viewer has also
+    // provided the wall network for the perpendicular return.
+    const clear=obstacles&&(obstacles.length+sliders.length<=1200)?(q:Point[])=>{
+      const xs=q.map(p=>p.x),ys=q.map(p=>p.y);
+      const left=Math.min(...xs),right=Math.max(...xs),top=Math.min(...ys),bottom=Math.max(...ys);
+      return ![...sliders,...obstacles].some(({a,b})=>
+        Math.max(a.x,b.x)>=left&&Math.min(a.x,b.x)<=right&&Math.max(a.y,b.y)>=top&&Math.min(a.y,b.y)<=bottom);
+    }:undefined;
+    const groups=sectionalCouches(sheet,footprints,onSlab,(l,t,r,b,limit)=>patches(pixels,w,l,t,r,b,1,0,limit),clear);
     out.sofas=groups.sofas;
     out.lowTables=groups.lowTables;
     if(!out.sofas.length){

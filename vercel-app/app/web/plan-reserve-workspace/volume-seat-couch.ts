@@ -7,7 +7,7 @@ type Read=(left:number,top:number,right:number,bottom:number,limit:number)=>Patc
 // A sectional has two adjacent strips along the back, a long return,
 // three distinct pillows and a shorter seat panel facing the low table.
 // Search both paper axes. Only measure closed regions near a possible back.
-export function sectionalCouches(sheet:SheetPixels,footprints:Point[][],onSlab:(p:Point)=>boolean,read:Read){
+export function sectionalCouches(sheet:SheetPixels,footprints:Point[][],onSlab:(p:Point)=>boolean,read:Read,canExtend?:(quad:Point[])=>boolean){
   const {pixels,width:w,height:h}=sheet;
   const sofas:Point[][]=[],lowTables:Point[][]=[];
   const points=footprints.flat(),xs=points.map(p=>p.x*w/100),ys=points.map(p=>p.y*h/100);
@@ -79,13 +79,18 @@ export function sectionalCouches(sheet:SheetPixels,footprints:Point[][],onSlab:(
           };
           const box=(u:number,v:number,width:number,depth:number)=>[point(u,v),point(u+width,v),
             point(u+width,v+depth),point(u,v+depth)];
-          // The rectangular sofa mesh covers the common seat depth.
-          // Keep the passage opposite the longer return completely clear.
           const behind=-(b-a+1)/(2*len),sofa=box(0,behind,1,front-behind);
           const q=table[0],low=box(q.u-q.width/2,face*q.v-q.depth/2,q.width,q.depth);
           if(![...sofa,...low,point(.5,front/2),point(q.u,face*q.v),point(side.u,face*side.v+side.depth/2)]
             .every(onSlab))continue;
           sofas.push(sofa);
+          // Keep only the measured extension beyond the shared seat. The
+          // renderer groups this perpendicular piece by its exact joint.
+          const reach=face*side.v+side.depth/2,edge=side.u+side.width/2;
+          const extension=[sofa[3],point(0,reach),point(edge,reach),point(edge,front)];
+          if(canExtend&&reach>front&&edge<q.u-q.width/2&&canExtend(extension)&&
+            [0,.5,1].every(u=>[front,(front+reach)/2,reach].every(v=>onSlab(point(u*edge,v)))))
+            sofas.push(extension);
           lowTables.push(low);
           if(sofas.length>=32)return {sofas,lowTables};
         }
