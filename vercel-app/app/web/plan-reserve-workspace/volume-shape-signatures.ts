@@ -1,4 +1,4 @@
-import { insideRoom } from './volume-geometry';
+import { bedsideOutline, insideRoom } from './volume-geometry';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { VolumeLevel } from './volume-geometry';
@@ -164,7 +164,13 @@ export function shapeExamples(sheet:SheetPixels,level:VolumeLevel):Example[]{
     const [a,,c]=k.hob;
     return [k.hob.map(p=>({x:p.x+.28*(p.x-(a.x+c.x)/2),y:p.y+.28*(p.y-(a.y+c.y)/2)}))];
   });
-  const groups={...level,...architecturalExamples(sheet,level),cooktops,
+  // Learn the same footprint the renderer uses, not just the short
+  // drawer bank. One shared/ambiguous top must not train two examples.
+  const bases=(level.nightstands??[]).slice(0,100);
+  const tops=(level.bedsideShelves??[]).slice(0,100);
+  const outlines=bases.map(q=>bedsideOutline(q,tops));
+  const nightstands=outlines.map((q,i)=>outlines.indexOf(q)===outlines.lastIndexOf(q)?q:bases[i]);
+  const groups={...level,...architecturalExamples(sheet,level),cooktops,nightstands,
     islands:units.map(k=>k.top),singleSinks:units.filter(k=>k.single).map(k=>k.sink),
     doubleSinks:units.filter(k=>!k.single).map(k=>k.sink),counterSeats:units.flatMap(k=>k.seats.slice(0,4))};
   for(const kind of families){
@@ -202,7 +208,13 @@ export function shapeMatcher(training:ShapeSample[]){
     if(!values||!enabled.has(kind))return false;
     let best=Infinity,other=Infinity;
     for(const sample of isVariant(kind)?fine:broad){
-      const size=Math.max(Math.abs(values[0]-sample.values[0]),Math.abs(values[1]-sample.values[1]));
+      const depth=Math.abs(values[0]-sample.values[0]),length=Math.abs(values[1]-sample.values[1]);
+      // Long runs vary with the available wall. Compare depth and texture
+      // more strongly than length, only for two elongated bedside profiles.
+      // Keep the original competition and error limit for all other classes.
+      const extended=kind==='nightstands'&&sample.kind===kind&&values[1]-values[0]>=32&&
+        sample.values[1]-sample.values[0]>=32&&depth<=16&&length<=40;
+      const size=extended ? .6*depth+.1*length : Math.max(depth,length);
       if(size>24)continue;
       let error=0;
       for(let i=2;i<24;i++)error+=Math.abs(values[i]-sample.values[i]);

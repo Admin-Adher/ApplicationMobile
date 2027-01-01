@@ -32,6 +32,8 @@ import {mirroredPartitions} from './volume-mirrored-partitions';
 import {printedCorners} from './volume-printed-corners';
 import {offsetEntry,twinReturns} from './volume-offset-entry';
 import {linkedWashrooms} from './volume-linked-washrooms';
+import {longBedsides} from './volume-long-bedsides';
+import {livingReturns} from './volume-living-returns';
 import {recessRails,recessJambs} from './volume-recess-rails';
 import {cabinAccess} from './volume-cabin-access';
 import {dressingLanding} from './volume-dressing-landing';
@@ -495,7 +497,8 @@ export async function sheetGeometry(
       const access=offsetEntry(pixels,recessRails(pixels,terrace));
       const seating=loggiaSeating(pixels,sanitary?sittingRoom(pixels,readingCorner(pixels,access)):access);
       const lounge=skewLounge(pixels,seating);
-      return sanitary?linkedWashrooms(pixels,recessJambs(pixels,cabinAccess(pixels,dressingLanding(pixels,twinReturns(pixels,lounge))))):lounge;
+      const wetRooms=sanitary?linkedWashrooms(pixels,recessJambs(pixels,cabinAccess(pixels,dressingLanding(pixels,twinReturns(pixels,lounge))))):lounge;
+      return longBedsides(pixels,livingReturns(pixels,wetRooms));
     };
     const finished=withEnvelope(finish(result.level,watch),analysis.lines,analysis.partial);
     const checked=finished.envelope?.kind==='garden'&&!review?.vote

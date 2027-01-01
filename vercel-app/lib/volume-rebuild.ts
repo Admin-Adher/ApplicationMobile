@@ -3,7 +3,7 @@ import type { PlanAnalysis, PlanMemory } from '../../lib/copilot/plan-intelligen
 import { usableRaster } from '../../lib/copilot/plan-page-cache';
 import { parseElevation, type FloorElevation } from '../app/web/plan-reserve-workspace/volume-elevation';
 import type { VolumeLevel } from '../app/web/plan-reserve-workspace/volume-geometry';
-import { evaluateShapes, workFor } from '../app/web/plan-reserve-workspace/volume-shape-evaluation';
+import {applyShapeAdditions, evaluateShapes, workFor } from '../app/web/plan-reserve-workspace/volume-shape-evaluation';
 import { fromMask } from '../app/web/plan-reserve-workspace/volume-share';
 import { sheetGeometry } from '../app/web/plan-reserve-workspace/volume-source';
 import type { Sample } from './volume-community';
@@ -69,10 +69,7 @@ export async function rebuildVolume(
   if(models.length){
     const {rooms}=study();
     const {added}=evaluateShapes(workFor(raster,level,rooms,models));
-    for(const item of added){
-      if(item.kind==='islands')result.kitchens=[...result.kitchens??[],item.kitchen];
-      else result[item.kind]=[...result[item.kind]??[],item.quad];
-    }
+    applyShapeAdditions(result,added);
   }
   return elevation?{...result,elevation,ceilingMeters:elevation.ceiling}:result;
 }

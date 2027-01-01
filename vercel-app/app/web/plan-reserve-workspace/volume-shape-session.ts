@@ -4,7 +4,7 @@ import type { VolumeLevel } from './volume-geometry';
 import { readShapes,saveShapes,shapeKey,shapeKinds,type ShapeKind,type ShapeSample } from './volume-shape-store';
 import { variantsFor } from '../../../lib/volume-shape-kinds';
 import { paintShape } from './volume-shape-signatures';
-import { evaluateShapes,workFor,type Evaluation } from './volume-shape-evaluation';
+import {applyShapeAdditions, evaluateShapes,workFor,type Evaluation } from './volume-shape-evaluation';
 
 export type ShapeSession={
   state:'pending'|'ready'|'local'|'saving';
@@ -146,10 +146,7 @@ export async function connectShapes(scope:Sheet,asset:string,sheet:SheetPixels,r
       added=output.added.map(a=>a.kind);
       if(added.length){
         candidate={...before};
-        for(const item of output.added){
-          if(item.kind==='islands')candidate.kitchens=[...candidate.kitchens??[],item.kitchen];
-          else candidate[item.kind]=[...candidate[item.kind]??[],item.quad];
-        }
+        applyShapeAdditions(candidate,output.added);
       }
       refresh();
     }
