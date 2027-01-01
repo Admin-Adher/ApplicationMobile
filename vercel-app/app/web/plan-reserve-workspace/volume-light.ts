@@ -1,3 +1,4 @@
+import {terraceReturns} from './volume-terrace-returns';
 import {sideGlass} from './volume-side-glass';
 import {bridgeRails} from './volume-bridge-rails';
 import {flightView} from './volume-flight-view';
@@ -380,7 +381,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     // Slider tracks, unlike a punched window, run down to the floor.
     const glass:RGB=blue?[188,212,247]:[214,225,230],frame:RGB=[132,141,150];
     const along=(f:number)=>({x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f});
-    if(stagger&&(panels===2||panels===4)){
+    if(stagger&&(panels===2||panels===3||panels===4)){
       const dx=b.x-a.x,dy=(b.y-a.y)/sine,len=Math.hypot(dx,dy);
       if(len<.01)return;
       const pitch=gauge/panels;
@@ -1278,10 +1279,20 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       const datum=m?{origin:screen({x:m[4],y:m[5]}),axis:{x:m[0],y:m[1]}}:undefined;
       const mesh=lightBuffer(light.width,light.height,pixels.data,rise*scale,f.tilt,blue,!moving,
         (f.furnitureRise??f.nominalRise??rise)*scale,datum,f.elevation);
-      for(const deck of f.decks)for(let j=0;j<3;j++){
-        const a=screen(deck[j]),b=screen(deck[j+1]),g=gauge*scale;
-        mesh.strip(a,b,g*.66,0,.24,undefined,undefined,g*.30);
-        mesh.strip(a,b,g*.75,.24,.27,blue?[164,182,214]:[194,182,163],undefined,g*.32);
+      for(const deck of f.decks){
+        const measured=terraceReturns(deck,f.sliders,Math.sin(f.tilt));
+        if(measured){
+          for(const {a,b,width} of measured){
+            mesh.strip(screen(a),screen(b),width*scale,0,.24);
+            mesh.strip(screen(a),screen(b),width*scale,.24,.27,blue?[164,182,214]:[194,182,163]);
+          }
+          continue;
+        }
+        for(let j=0;j<3;j++){
+          const a=screen(deck[j]),b=screen(deck[j+1]),g=gauge*scale;
+          mesh.strip(a,b,g*.66,0,.24,undefined,undefined,g*.30);
+          mesh.strip(a,b,g*.75,.24,.27,blue?[164,182,214]:[194,182,163],undefined,g*.32);
+        }
       }
       for(const {a,b,lip,slats,gauge:measured} of f.rails){
         const thickness=measured?Math.max(.75,measured*scale):gauge*scale*.72;
