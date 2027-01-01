@@ -877,7 +877,35 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     return furniture(kind,q);
   };
-  return {depth,railPixels,platform,strip,bedside,lift:(q:Point[],cut:boolean,empty=false)=>liftCar(q,cut,panel,empty),casement:(a:Point,b:Point,gauge:number,cut:boolean,deep:boolean)=>revealWindow(a,b,gauge,sine,cut,blue,deep,strip),voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),tableLamp:(q:Point[],desk=false)=>readingLamp(q,panel,desk ? .818*.32 : bedsideRise({rise,nominalRise,elevation:profile})/rise,blue,detail),serviceModule,fitting,recyclingUnit,lining,wallDetail,liningInsert,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,sittingPiece,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
+  // Unlabelled symbols are diagrammatic. Do not assign a function to
+  // a simple rectangle or a crossed square. Keep the floor visible.
+  function guestMark(kind:import('./volume-geometry').GuestMark['kind'],q:Point[]){
+    const steel:RGB=blue?[122,161,205]:[114,141,148],cap:RGB=blue?[194,219,241]:[212,223,223];
+    const wood:RGB=blue?[144,182,214]:[166,137,107],light:RGB=blue?[202,223,242]:[218,198,168];
+    if(kind==='support'){
+      for(const x of [.08,.87])panel(subQuad(q,x,.08,x+.05,.92),.69*unit,.78*unit,steel,cap);
+      panel(q,.78*unit,.823*unit,steel,cap);return;
+    }
+    if(kind==='shelf'||kind==='block'){
+      const top=kind==='shelf'?.95:.76;
+      panel(q,(top-.055)*unit,top*unit,wood,light);
+      if(kind==='block')panel(subQuad(q,.025,.02,.975,.98),.04*unit,(top-.055)*unit,wood,light);
+      return;
+    }
+    if(kind==='round'){
+      const circle=(r:number)=>Array.from({length:24},(_,i)=>quadAt(q,.5+r*Math.cos(i*Math.PI/12),.5+r*Math.sin(i*Math.PI/12)));
+      panel(circle(.5),0,.38*unit,steel,cap);panel(circle(.435),.38*unit,.39*unit,cap,steel);
+      panel(subQuad(q,.46,.32,.54,.68),.39*unit,.408*unit,steel,cap);return;
+    }
+    const at=.013*unit;
+    panel(q,0,at,steel,steel);
+    panel(subQuad(q,.025,.046,.975,.954),at,at*1.1,light,kind==='cross'?cap:light);
+    if(kind==='cross')for(const [a,b] of [[0,1],[1,0]]){
+      const offset=b>a?.05:-.05;
+      panel([quadAt(q,0,a),quadAt(q,1,b-offset),quadAt(q,1,b),quadAt(q,0,a+offset)],at*1.1,at*1.4,steel,steel);
+    }
+  }
+  return {depth,railPixels,guestMark,platform,strip,bedside,lift:(q:Point[],cut:boolean,empty=false)=>liftCar(q,cut,panel,empty),casement:(a:Point,b:Point,gauge:number,cut:boolean,deep:boolean)=>revealWindow(a,b,gauge,sine,cut,blue,deep,strip),voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),tableLamp:(q:Point[],desk=false)=>readingLamp(q,panel,desk ? .818*.32 : bedsideRise({rise,nominalRise,elevation:profile})/rise,blue,detail),serviceModule,fitting,recyclingUnit,lining,wallDetail,liningInsert,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,sittingPiece,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -1262,6 +1290,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
           mesh.strip(screen(a),screen(b),thickness,.91,1);
         }else mesh.strip(screen(a),screen(b),thickness,0,.12);
       }
+      for(const m of f.guestMarks??[])mesh.guestMark(m.kind,m.ring.map(screen));
       for(const q of f.recycling??[])mesh.recyclingUnit(q.map(screen));
       for(const q of f.equipment??[])mesh.serviceModule(q.map(screen),false);
       for(const q of f.racks??[])mesh.serviceModule(q.map(screen),true);
