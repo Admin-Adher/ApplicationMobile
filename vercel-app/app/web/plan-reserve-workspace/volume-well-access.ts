@@ -213,7 +213,12 @@ export function wellAccess(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
     }else{
       vertical(36,38,170,176);vertical(38,41.2,170.2,172);
     }
-    const double=[97,103,109].every(y=>stroke(75,y,82,y,224)>23)&&stroke(75,97,75,109,225)>24;
+    // A spout starts at the back and stops inside a single bowl.
+    // Reject a false divider even when a dashed grid crosses its tip.
+    const outline=[97,109].every(y=>stroke(75,y,82,y,224)>23)&&stroke(75,97,75,109,225)>24;
+    const spout=outline&&stroke(79,103,82,103,160)>23&&
+      score(t=>tone(76.2,102.5+t*1.35)>232)>26&&stroke(81,97,81,109,225)>24;
+    const double=outline&&!spout&&stroke(75,103,82,103,224)>23;
     const shower=stroke(69,157,69,161,220)>19&&stroke(68,159,71,159,220)>20&&
       stroke(69,167,76,167,229)>18&&tone(70,154)>225;
     const wc=box(49,108,56.9,120.4),vanity=box(73,91.8,83,120.4);
@@ -245,7 +250,8 @@ export function wellAccess(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
       bathInsets:[...level.bathInsets??[],box(31.5,97,43,114.3),box(43,90,83,120.4),box(41.2,126,83,168.4),
         ...roomClear?[box(40.9,172.6,82.2,209.3),box(37.8,183,40.9,205),box(50,212.1,81,235.6)]:[]],
       fittings:[...fittings,{kind:'wcBowl',room:'',ring:[wc[2],wc[3],wc[0],wc[1]]},
-        {kind:double?'vanityDouble':'vanitySingle',room:'',ring:[vanity[1],vanity[2],vanity[3],vanity[0]]},
+        {kind:double?'vanityDouble':'vanitySingle',room:'',ring:[vanity[1],vanity[2],vanity[3],vanity[0]],
+          ...spout?{basinSpan:[(97-91.8)/28.6,(109-91.8)/28.6] as [number,number]}:{}},
         {kind:'bathTub',room:'',ring:box(41.2,126,82.8,148)},
         ...shower?[{kind:'shower' as const,room:'',ring:[p(76,168.4),p(66,168.4),p(66,150),p(76,150)],
           showerFloor:box(41.2,148,82.8,168.4)}]:[],

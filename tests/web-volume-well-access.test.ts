@@ -161,3 +161,23 @@ describe('Vestibule, dressing and adjacent WC',()=>{
     expect(wellAccess(sheet,level).fittings?.at(-1)?.kind).toBe('wcBowl');
   });
 });
+
+it('distinguishes a short tap from a full divider in the guest WC',()=>{
+  const {level,sheet,p}=sample('basin');
+  function mark(x:number,y:number){
+    const t=p(x,y);
+    sheet.pixels[Math.floor(t.y*7)*800+Math.floor(t.x*8)]=0xff000000;
+  }
+  for(let i=0;i<200;i++){
+    mark(81,97+12*i/200);
+    mark(78+4*i/200,103);
+    if(i<65||i>140)mark(77.5,97+12*i/200);
+  }
+  const out=wellAccess(sheet,level);
+  const basin=out.fittings?.find(f=>f.kind==='vanitySingle');
+  expect(basin?.basinSpan?.[0]).toBeCloseTo(.18);
+  expect(basin?.basinSpan?.[1]).toBeCloseTo(.60);
+  expect(out.fittings?.some(f=>f.kind==='vanityDouble')).toBe(false);
+  for(let i=0;i<80;i++)mark(75+4*i/80,103);
+  expect(wellAccess(sheet,level).fittings?.some(f=>f.kind==='vanityDouble')).toBe(true);
+});

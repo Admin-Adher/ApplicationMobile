@@ -8,7 +8,7 @@ const mid=(a:Point,b:Point)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
 
 // Look only in a gap between collinear bays or directly between an
 // opening and its guard. The ink, not the gap, must supply the furniture.
-export function loggiaSeating(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
+export function loggiaSeating(sheet:SheetPixels,level:VolumeLevel,poolOnly=false):VolumeLevel {
   const {pixels,width:w,height:h}=sheet;
   const {sliders=[],rails=[],openings=[],footprints=[],structuralWalls=[]}=level;
   if(level.cover||level.purpose||!footprints.length||footprints.length>64||sliders.length>80||
@@ -112,7 +112,7 @@ export function loggiaSeating(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
     else{sideTables.push(table);armchairs.push(...seats);}
   }
   const tracks=sliders.map(axis);
-  for(const [i,t] of tracks.entries())for(const other of tracks.slice(i+1)){
+  if(!poolOnly)for(const [i,t] of tracks.entries())for(const other of tracks.slice(i+1)){
     if(abs(t.x*other.y-t.y*other.x)>.04)continue;
     const [a,b]=[t,other].map((s,i)=>{
       const o=i?t:other;
@@ -123,11 +123,34 @@ export function loggiaSeating(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
     for(const sign of [-1,1])detect(mid(a,b),t.x,t.y,gap/81,sign,true);
   }
   const guards=rails.map(axis);
-  for(const t of openings.map(axis))for(const g of guards){
+  if(!poolOnly)for(const t of openings.map(axis))for(const g of guards){
     const dx=g.m.x-t.m.x,dy=g.m.y-t.m.y,d=dx*t.y-dy*t.x;
     if(abs(t.x*g.y-t.y*g.x)>.05||abs(g.d-t.d)>.22*t.d||abs(dx*t.x+dy*t.y)>.12*t.d||
        abs(abs(d)-t.d)>.19*t.d)continue;
     for(const k of [-1,1])detect(t.m,k*t.x,k*t.y,t.d/80,-k*Math.sign(d),false);
+  }
+  // A second bay can open onto the side of a pool. Its guard is
+  // shared with the pool and extends well past the end of the slider.
+  // Search in the local bay frame, keeping the independent circle,
+  // both oblique chair outlines and both cushion seams mandatory.
+  if(poolOnly&&level.terracePools?.length)for(const t of tracks){
+    for(const g of guards){
+      if(g.d<1.2*t.d||g.d>2.8*t.d||abs(t.x*g.y-t.y*g.x)>.025)continue;
+      for(const end of [1,-1]){
+        const corner=end===1?t.r:t.l;
+        const u=-end*t.x,v=-end*t.y;
+        const dx=g.m.x-corner.x,dy=g.m.y-corner.y;
+        const depth=dy*u-dx*v,along=dx*u+dy*v;
+        if(abs(along-g.d*.5)>.06*t.d||abs(depth)<.59*t.d||abs(depth)>.78*t.d)continue;
+        const side=Math.sign(depth),s=t.d/99;
+        const pool=level.terracePools.some(r=>r.length===4&&r.map(px).every(p=>{
+          const x=(p.x-corner.x)*u+(p.y-corner.y)*v;
+          const y=((p.y-corner.y)*u-(p.x-corner.x)*v)*side;
+          return x>t.d&&x<g.d&&y>0&&y<abs(depth);
+        }));
+        if(pool)detect({x:corner.x+s*(40*u-8*side*v),y:corner.y+s*(40*v+8*side*u)},u,v,s,side,false);
+      }
+    }
   }
   if(!tables.length&&!sideTables.length)return level;
   return {...level,...(tables.length?{tables:[...level.tables??[],...tables],chairs:[...level.chairs??[],...chairs]}:{}),
