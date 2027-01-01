@@ -160,7 +160,7 @@ export function roomDetails(sheet:SheetPixels,input:Model):VolumeLevel{
     }
     // Read the hatch inside the short return beside the entrance.
     // The recess opens away from the adjacent dressing bank.
-    let wardrobes=result.wardrobes;
+    let wardrobes=result.wardrobes,bayCabinets=result.bayCabinets;
     const niche=wardrobes?.find(within(84,-146,95,-130));
     if(niche&&wardrobes&&wardrobes.filter(within(72,-124,89,-45)).length===3){
       const ext=niche.map(local),x=min(...ext.map(t=>t.x)),r=max(...ext.map(t=>t.x)),y=min(...ext.map(t=>t.y)),s=max(...ext.map(t=>t.y));
@@ -182,11 +182,14 @@ export function roomDetails(sheet:SheetPixels,input:Model):VolumeLevel{
           }
           omit.add(lip.t);
           add.push(trace(back.x,low-.7,lip.x,low-.7,1.4),trace(back.x,high+.7,lip.x,high+.7,1.4));
-          wardrobes=wardrobes.map(q=>q===niche?box(front,low,rear,high):q);
+          // The cabinet faces the living area. It must not seed a
+          // dressing-room finish in the connected space.
+          wardrobes=wardrobes.filter(q=>q!==niche);
+          bayCabinets=[...bayCabinets??[],box(front,low,rear,high)];
         }
       }
     }
-    if(omit.size)result={...result,openings,wardrobes,structuralWalls:[...result.structuralWalls.filter(t=>!omit.has(t)),...add],
+    if(omit.size)result={...result,openings,wardrobes,...(bayCabinets?{bayCabinets}:{}),structuralWalls:[...result.structuralWalls.filter(t=>!omit.has(t)),...add],
       ...(fittedBacks?{fittedBacks}:{})};
   }
   return result;

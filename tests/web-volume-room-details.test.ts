@@ -40,11 +40,21 @@ describe('Evidence at both sides of a sleeping bay',()=>{
     const [a,b]=out.rugs!;
     const size=(q:typeof a)=>Math.hypot(q[0].x-q[1].x,q[0].y-q[1].y);
     expect(size(b)).toBeGreaterThan(size(a));
-    expect(out.wardrobes![3]).not.toEqual(level.wardrobes![3]);
+    expect(out.bayCabinets).toHaveLength(1);
+    expect(out.bayCabinets![0][0]).not.toEqual(level.wardrobes![3][0]);
     expect(out.wardrobes!.slice(0,3)).toEqual(level.wardrobes!.slice(0,3));
     expect(out.sliders).toBe(level.sliders);
     expect(roomDetails(sheet,out)).toBe(out);
     expect(level.openings).toBeUndefined();
+  });
+  it('keeps the living area free of closet finish seeds after opening the niche',()=>{
+    const {sheet,level,point}=example();
+    const sofas=[[point(111,-149),point(111,-122),point(127,-122),point(127,-149)]];
+    const out=roomDetails(sheet,{...level,sofas});
+    expect(out.sofas).toBe(sofas);
+    expect(out.wardrobes).toEqual(level.wardrobes!.slice(0,3));
+    expect(out.bayCabinets![0][0].x).toBeGreaterThan(out.bayCabinets![0][3].x);
+    expect(out.structuralWalls!.some(w=>w.a.x===point(95,0).x&&w.a.y<point(0,-149).y&&w.b.y>point(0,-126).y)).toBe(false);
   });
   it('keeps solid walls and rejects incomplete rectangles and a blank recess',()=>{
     const {level,sheet}=example(false,true,true,false);
