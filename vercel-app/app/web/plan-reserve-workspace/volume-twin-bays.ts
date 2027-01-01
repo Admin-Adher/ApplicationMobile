@@ -308,5 +308,168 @@ export function twinBays(sheet:SheetPixels,level:Details,sanitary=true):VolumeLe
     result={...result,doors,sliders,structuralWalls:walls,nightstands,consoles,armchairs,bedroomInsets,deskLights,
       bedsideLights:lights,...(fittedBacks?{fittedBacks}:{}),...(fittings.length!==(result.fittings?.length??0)?{fittings,bathInsets,serviceVoids}:{})};
   }
-  return result;
+  return returnBay(sheet,result,sanitary);
+}
+
+// A single wide bed may face a console continuing a three-part fitted
+// bank. Establish distances in bed lengths and follow the room axes.
+function returnBay(sheet:SheetPixels,level:Details,sanitary:boolean):Details{
+  if(!level.wardrobes?.length||!level.doors?.length||!level.passages?.length||
+    !level.nightstands?.length||!level.beds||!level.structuralWalls||!level.consoles)return level;
+  const {pixels,width:w,height:h}=sheet;
+  const px=(a:Point)=>({x:a.x*w/100,y:a.y*h/100});
+  for(const q of level.beds){
+    if(q.length!==4)continue;
+    const [a,b,c,d]=q.map(px),o=avg(a,b),v=sub(avg(c,d),o),l=norm(v);
+    if(l<30||l>135||norm(sub(a,b))<l*.88||norm(sub(a,b))>l*1.12)continue;
+    const u=l/43,axis={x:v.x/l,y:v.y/l},side={x:-axis.y,y:axis.x};
+    const local=(p:Point)=>{const r=sub(px(p),o);return {x:dot(r,axis)/u,y:dot(r,side)/u}};
+    const mid=(q:Point[])=>local(avg(q[0],q[2]));
+    const hit=(x:number,y:number,dx:number,dy:number)=>(q:Point[])=>q.length===4&&Math.abs(mid(q).x-x)<dx&&Math.abs(mid(q).y-y)<dy;
+    const desk=level.consoles.find(hit(83,-5,7,10));
+    const group=level.wardrobes.filter(hit(82,-85,8,38)).sort((a,b)=>mid(a).y-mid(b).y);
+    const near=level.nightstands.find(hit(5,-30,6,9)),far=level.nightstands.find(hit(5,34,6,10));
+    if(!desk||!near||!far||group.length!==3||!group.every((q,i)=>hit(82,-111+26*i,8,6)(q)))continue;
+    const p=(x:number,y:number)=>({x:(o.x+u*(axis.x*x+side.x*y))*100/w,y:(o.y+u*(axis.y*x+side.y*y))*100/h});
+    const box=(x:number,y:number,r:number,s:number)=>[p(x,y),p(x,s),p(r,s),p(r,y)];
+    const ink=(x:number,y:number)=>{
+      const t=px(p(x,y)),i=Math.floor(t.x),j=Math.floor(t.y);
+      if(i<0||j<0||i>=w||j>=h)return 0;
+      const rgb=pixels[j*w+i];
+      return 1-Math.max(rgb&255,rgb>>>8&255,rgb>>>16&255)/255;
+    };
+    const stroke=(x:number,y:number,r:number,s:number,span=1.5)=>{
+      let sum=0;
+      for(let i=0;i<30;i++){
+        const X=x+(r-x)*i/29,Y=y+(s-y)*i/29;
+        let m=0;
+        for(let k=-span;k<=span;k+=.5)m=Math.max(m,ink(X+(s===y?0:k),Y+(s===y?k:0)));
+        if(m>.42)sum++;
+      }
+      return sum;
+    };
+    const traces=(list:{a:Point;b:Point;widthPct?:number}[])=>list.map(t=>{
+      const a=local(t.a),b=local(t.b);
+      return {t,x:Math.min(a.x,b.x),r:Math.max(a.x,b.x),y:Math.min(a.y,b.y),s:Math.max(a.y,b.y)};
+    });
+    const walls=traces(level.structuralWalls);
+    const face=walls.find(t=>t.x<2&&t.x>-16&&t.r>84&&t.r<101&&t.s-t.y<2&&Math.abs(t.y-64)<5);
+    const back=walls.find(t=>t.x<0&&t.r>45&&t.r<57&&t.s-t.y<2&&Math.abs(t.y+43)<5);
+    const right=walls.find(t=>t.x>85&&t.r<94&&t.r-t.x<2&&t.y< -25&&t.s>20&&t.s<34);
+    const step=traces(level.passages).find(t=>t.x>48&&t.r<78&&t.r-t.x>15&&Math.abs(t.y+119)<5);
+    const door=traces(level.doors).find(t=>t.x>48&&t.r<79&&t.r-t.x>16&&Math.abs(t.y+152)<6);
+    if(!face||!back||!right||!step||!door||traces([...level.sliders??[],...level.openings??[],...level.doors])
+      .some(t=>t.x<80&&t.r>10&&t.y<68&&t.s>53))continue;
+    const bank=group.flatMap(q=>q.map(local));
+    const start=Math.min(...bank.map(a=>a.y)),end=Math.max(...bank.map(a=>a.y));
+    const edge=Math.min(...bank.map(a=>a.x)),stop=right.x;
+    const top=back.y,base=face.y;
+    if(Math.abs(end-top)>7||Math.abs(start-door.y-28)>5||Math.abs(edge-door.r)>4||
+      stroke(edge,start,edge,end,2)<23||stroke(3,base,stop-3,base,3)<24||
+      stroke(0,top,46,top,2)<23||stroke(stop,30,stop,54,3)<18)continue;
+    const lamp=(x:number,y:number)=>{
+      let best=0,point:Point|undefined;
+      for(let j=y-5;j<=y+5;j+=.5)for(let i=x-3;i<=x+3;i+=.5){
+        let core=0,ring=0,light=0;
+        for(let k=0;k<16;k++){
+          const a=Math.cos(k*Math.PI/8),b=Math.sin(k*Math.PI/8);
+          core+=ink(i+a,j+b);
+          ring+=Math.max(ink(i+2.7*a,j+2.7*b),ink(i+3.45*a,j+3.45*b));
+          light+=1-ink(i+4.4*a,j+4.4*b);
+        }
+        const score=core+ring+light;
+        if(light>9&&core>4&&ring>6&&score>best){point={x:i,y:j};best=score;}
+      }
+      return point;
+    };
+    const n=lamp(4,-29),f=lamp(4,31),task=lamp(stop-6,31);
+    if(!n||!f||!task||Math.abs(task.y-f.y)>3||level.deskLights?.some(hit(task.x,task.y,6,6)))continue;
+    const wall=(x:number,y:number,r:number,s:number,g=2.3)=>({a:p(x,y),b:p(r,s),widthPct:g*u*100/w});
+    const omit=new Set([face.t,right.t]);
+    if(!level.footprints?.length||[p(-10,base),p(stop+7,door.y),p(stop+7,base),p(0,top)].some(q=>q.x<=0||q.y<=0||q.x>=100||q.y>=100))continue;
+    const joins=[wall(stop,start,stop,base),wall(edge,top,stop,top),wall(edge,start,stop,start)];
+    const doors=[...level.doors];
+    const shaft=walls.find(t=>t.x>47&&t.r<55&&t.y<door.y-49&&t.s>door.y+25);
+    // A lateral door is corroborated by the leaf, both jambs and the
+    // gap. Keep the existing well, sill and landing side unchanged.
+    if(shaft){
+      const x=shaft.x,lo=door.y-44,hi=lo+20;
+      let arc=0;
+      for(let j=2;j<14;j++){
+        const angle=j*Math.PI/30;
+        if([18,19,20,21,22].some(r=>ink(x-r*Math.cos(angle),hi-r*Math.sin(angle))>.22))arc++;
+      }
+      if(arc>=7&&stroke(x-18,hi,x,hi,2)>19&&stroke(x-3,lo+3,x-3,hi-3,.6)<13&&
+         stroke(x,shaft.y,x,lo-1,2)>19&&stroke(x,hi+1,x,door.y,2)>19&&
+         !traces([...doors,...level.openings??[]]).some(t=>t.r>x-4&&t.x<x+4&&t.y<hi&&t.s>lo)){
+        omit.add(shaft.t);
+        joins.push(wall(x,shaft.y,x,lo),wall(x,hi,x,shaft.s));
+        doors.push(wall(x,hi,x,lo));
+        for(const t of walls)if(t.y<hi+6&&t.s>lo-4&&t.x<x-10&&t.r>x-17&&t.r<x-10&&
+          t.s-t.y>31&&stroke(t.x,lo-2,x,lo-2,2)>21&&stroke(t.x,hi+1,x,hi+1,2)>21&&
+          stroke(t.x+2,lo+3,t.x+2,hi-4,.5)<10&&stroke(t.x-2,lo+3,t.x-2,hi-4,.5)<19){
+          omit.add(t.t);
+          joins.push(wall(t.x,t.y,t.x,lo-2),wall(t.x,lo-2,x,lo-2),
+            wall(t.x,hi+1,x,hi+1),wall(t.x,hi+1,t.x,t.s));
+        }
+      }
+    }
+    for(const t of walls){
+      if(t.x>edge&&t.r<stop+12&&t.r-t.x<12&&t.s-t.y<6&&t.y>start+8&&t.s<end-6)omit.add(t.t);
+      if(t.x>edge-5&&t.r<stop+7&&t.r-t.x>9&&t.r-t.x<16&&t.s-t.y<1&&
+        t.y>door.y-45&&t.y<door.y-33&&stroke(t.x,t.y-5,t.r-3,t.y-5,.6)<14&&stroke(t.x,t.y+5,t.r-3,t.y+5,.6)<14){
+        let ring=0;
+        for(let i=0;i<16;i++){
+          const a=i*Math.PI/8;
+          if([2,3,4].some(r=>ink(t.x+3+r*Math.cos(a),t.y+r*Math.sin(a))>.35))ring++;
+        }
+        if(ring>10)omit.add(t.t);
+      }
+      if(t.x>stop-5&&t.r<stop+2&&t.y>20&&t.y<36&&t.s>base){
+        omit.add(t.t);joins.push(wall(t.x,base,t.x,t.s));
+      }
+    }
+    // Distinct rear strokes with a clear band between them. Preserve
+    // the actual counter position and the recess behind it.
+    const gauge=back.t.widthPct;
+    if(sanitary&&gauge&&gauge*w/100/u>10&&level.fittings?.some(t=>t.kind==='vanitySingle'&&hit(19,top-13,6,5)(t.ring))&&
+      stroke(1,top-2,44,top-2,1)>24&&stroke(1,top-4,44,top-4,0)<12&&stroke(1,top-6,44,top-6,1)>24){
+      omit.add(back.t);
+      joins.push(wall(back.x,top,back.r,top,4),wall(back.x+6,top-6,back.r-3,top-6,1.3));
+    }
+    const left=Math.min(...[near,far].flatMap(q=>q.map(r=>local(r).x)));
+    joins.push(wall(left-1,top,left-1,base));
+    const pedestal=box(left,n.y-5,left+9,n.y+5),shelf=box(left,f.y-5,left+9,base-13);
+    const replace=(body:Point[])=>body===near?pedestal:body===far?shelf:body;
+    const fittedBacks=level.fittedBacks?.filter(t=>![near,far,desk].some(q=>t.body===q||t.body.every((p,i)=>p.x===q[i].x&&p.y===q[i].y)));
+    const armchairs=[...level.armchairs??[]];
+    let outline=0;
+    for(let i=0;i<20;i++){
+      const a=i*Math.PI/10;
+      if([4,5,6].some(r=>ink(stop-17+Math.cos(a)*r,task.y+Math.sin(a)*r)>.09))outline++;
+    }
+    if(outline>=10&&!armchairs.some(hit(stop-17,task.y,9,10)))armchairs.push(box(stop-24,task.y-6,stop-12,task.y+6));
+    const lining=walls.find(t=>t.x>edge+8&&t.x<stop+2&&Math.abs(t.y-door.y)<3&&Math.abs(t.s-start)<3);
+    const wardrobes=level.wardrobes.map(q=>{
+      if(!group.includes(q))return q;
+      const heights=q.map(p=>local(p).y);
+      return box(edge,Math.max(...heights),stop-1,Math.min(...heights));
+    });
+    if(lining&&stroke(lining.x,door.y+4,lining.x,start-3,3)>24&&stroke(stop+6,door.y+4,stop+6,start-3,3)>22){
+      const x=lining.x-2;
+      omit.add(lining.t);
+      joins.push(wall(x,door.y,x,start),wall(stop,start,stop+6,start),wall(stop+6,door.y,stop+6,start));
+      if(!wardrobes.some(hit(stop+1,(start+door.y)/2,8,12)))wardrobes.push(box(x+1.2,start-1.6,stop+5,door.y+3));
+    }
+    const slider={...wall(left-1,base,stop,base,4),panels:4,frameCut:true};
+    level={...level,wardrobes,armchairs,doors,structuralWalls:[...level.structuralWalls.filter(t=>!omit.has(t)),...joins],
+      passages:level.passages.filter(t=>t!==step.t),sliders:[...level.sliders??[],slider],
+      nightstands:level.nightstands.map(replace),consoles:level.consoles.map(t=>t===desk?box(stop-1,base-13,stop-12,top+1):t),
+      bedsideLights:[...level.bedsideLights??[],...[n,f].map(r=>box(left+.5,r.y-4,left+8.5,r.y+4))],
+      deskLights:[...level.deskLights??[],box(stop-10,task.y-4,stop-2,task.y+4)],
+      bedroomInsets:[...level.bedroomInsets??[],box(left,top,stop-1,base-1),box(back.r-1,door.y+1,edge,top+1)],
+      ...(fittedBacks?{fittedBacks}:{})};
+    return level;
+  }
+  return level;
 }
