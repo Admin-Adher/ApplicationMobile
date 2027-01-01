@@ -151,7 +151,7 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
     };
     // A sliding panel beside a tub often has only its moving half marked
     // as access. Complete the fixed half only along a continuous print.
-    const add:Bar[]=[];
+    const add:Bar[]=[],thickness=new Map<Wall,number>();
     for(const gap of (n.slidingAccess??[]).map(trace)){
       if(!gap.v||gap.k<0||gap.k>w||gap.a<0||gap.b>h||!wet.some(q=>abs(q.r-gap.k)<15&&abs(q.y-gap.a)<30))continue;
       const end=axes.find(a=>!a.v&&a.k-gap.b>15&&a.k-gap.b<45&&gap.k>=a.a-2&&gap.k<=a.b+2);
@@ -283,6 +283,38 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
         if(z.a>10&&z.a<36&&supports.some(q=>q.x>=l-2&&q.x<=r+2&&abs(q.y-z.a)<11)&&
           !blocked(true,z.k,0,z.a)&&coverage(true,z.k,0,z.a,2)>=12)z.a=0;
       }
+      // The stair recess has two printed faces, joined by a short
+      // solid return against the vanity. Keep the offset at the foot.
+      for(const flight of (stairs??[]).map(box).filter(inside)){
+        if(flight.l<10||flight.l>20||flight.h<105||flight.w<28||flight.w>56)continue;
+        const foot=axes.find(z=>!z.v&&z.a<10&&abs(z.k-flight.b)<5&&z.b-flight.r>2&&z.b-flight.r<8);
+        if(!foot)continue;
+        const end=axes.find(z=>z.v&&abs(z.k-foot.b)<1&&abs(z.b-foot.k)<1&&z.b-z.a>10&&z.b-z.a<28);
+        if(!end)continue;
+        const back=axes.find(z=>z.v&&z.k-end.k>4&&z.k-end.k<9&&abs(z.a-end.a)<1&&z.b>foot.k+30);
+        const spine=axes.find(z=>z.v&&z.k>end.k&&back&&z.k<back.k&&abs(z.b-end.a)<1&&z.a<flight.t);
+        if(!back||!spine||!storage.some(q=>abs(q.b-end.a)<4&&abs(q.l-spine.k)<5)||
+          !seeds(n.basins,'bath').some(q=>q.x>back.k&&q.x<back.k+20&&q.y>back.a&&q.y<back.b)||
+          cuts.some(z=>z.v?z.k>=end.k-2&&z.k<=back.k+2&&z.a<foot.k&&z.b>end.a:
+            z.k>=end.a&&z.k<=foot.k&&z.b>end.k&&z.a<back.k)||
+          coverage(true,end.k,end.a,end.b,2)<12||coverage(true,back.k,end.a,end.b,2)<12||
+          coverage(false,foot.k,end.k,back.k,2)<10)continue;
+        const width=back.k-end.k;
+        const join=axes.find(z=>!z.v&&abs(z.k-end.a)<1&&abs(z.a-end.k)<1&&z.b>back.k);
+        if(join)join.a=spine.k;
+        foot.b=back.k;
+        back.a=foot.k;
+        end.k=(end.k+back.k)/2;
+        thickness.set(end.wall,(width+2)*scale);
+        // Trace the inner lining from the square pier, stopping at
+        // the cross wall. The strip behind it is not walkable floor.
+        const pier=supports.find(q=>q.l<1&&q.r>7&&q.r<flight.l-1&&abs(q.y-flight.t)<12);
+        if(!pier||axes.some(z=>z.v&&abs(z.k-pier.r)<4&&z.a<foot.k&&z.b>flight.t))continue;
+        const k=pier.r-1;
+        if(!blocked(true,k,0,foot.k)&&coverage(true,k,0,foot.k,2)>=14&&
+          coverage(false,0,0,k,3)>=12&&!blocked(false,0,0,k))
+          add.push({v:true,k,a:0,b:foot.k},{v:false,k:0,a:0,b:k});
+      }
       // A section through a pier may leave a gap between a door and
       // its jamb. Only close that gap on the solid, printed side.
       for(const d of cuts){
@@ -324,7 +356,7 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
     wingFloors.push({outline,patches});
     for(const a of axes){
       const q=box([a.wall.a,a.wall.b]);
-      if(min(q.w,q.h)<3&&a.b-a.a>1)edits.set(a.wall,{...a.wall,...segment(a)});
+      if(min(q.w,q.h)<3&&a.b-a.a>1)edits.set(a.wall,{...a.wall,...segment(a),...(thickness.has(a.wall)?{widthPct:thickness.get(a.wall)}:{})});
       else if(a.v&&a.a===0&&q.t< -3&&q.b>0){
         // A stair cheek may be skew to the suite. Trim on its own axis.
         const first=local(a.wall.a).y<0;

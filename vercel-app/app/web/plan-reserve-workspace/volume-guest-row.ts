@@ -1,3 +1,4 @@
+import {guestDetails} from './volume-guest-details';
 import {guestLandings} from './volume-guest-landings';
 import type {SheetPixels} from '../../../../lib/copilot/plan-extract-raster';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
@@ -233,12 +234,12 @@ export function guestRow(sheet:SheetPixels,n:VolumeLevel,sanitary:boolean):Volum
       }
     }
   }
-  return guestLandings(space,guestSymbols(space,n,bays,sanitary,{
+  return guestDetails(space,guestLandings(space,guestSymbols(space,n,bays,sanitary,{
     ...n,...(voids.length>(n.serviceVoids?.length??0)?{serviceVoids:voids}:{}),
     ...(posts.length!==(n.posts?.length??0)?{posts}:{}),
     ...(replaced.size?{caseworkLinings:n.caseworkLinings?.filter(q=>!replaced.has(q))}:{}),guestFloors:floors,structuralWalls:n.structuralWalls.map(s=>changes.get(s)??s),
     headboardBackings:n.headboardBackings?.flatMap(q=>pads.get(q)??[q]),
     ...(tops.size?{guestCounterAxes:n.insetCounters}:{}),
     insetCounters:n.insetCounters.map(q=>tops.get(q)??q),consoles:n.consoles?.map(q=>desks.get(q)??q)
-  }),bays);
+  }),bays),bays);
 }

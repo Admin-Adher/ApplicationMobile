@@ -113,3 +113,27 @@ describe('Suite traces',()=>{
     expect(pavilionRooms(sheet,n).guestWallView).toHaveLength(a.guestWallView!.length);
   });
 });
+
+describe('Stepped stair return',()=>{
+  it('joins only a printed solid cheek and preserves an access crossing it',()=>{
+    const {n,sheet,line,rect,P}=example(),{pixels,width}=sheet;
+    n.stairs=[rect(15,26,52,198)];
+    n.wardrobes=[rect(63,84,86,180)];
+    n.basins=[rect(70,200,80,219)];
+    n.structuralWalls=n.structuralWalls!.filter(z=>z.a.x!==P(10,80).x);
+    n.structuralWalls.push(line(60,0,60,180),line(57,180,90,180),line(57,180,57,200),
+      line(63,180,63,255),line(0,200,57,200),line(63,255,140,255),line(90,180,140,180),line(140,180,140,255));
+    for(let i=-6;i<=6;i++)for(let j=-6;j<=6;j++)
+      pixels[(319+i)*width+405+j]=Math.max(Math.abs(i),Math.abs(j))===6?0xff000000:0xff808080;
+    const foot=line(0,200,63,200);
+    expect(pavilionRooms(sheet,n).guestWallView).not.toContainEqual(foot);
+    for(let i=0;i<=20;i++)for(const x of [457,463])pixels[(480+i)*width+x]=0xff000000;
+    for(let x=457;x<=463;x++)pixels[500*width+x]=0xff000000;
+    const out=pavilionRooms(sheet,n);
+    expect(out.guestWallView).toContainEqual(foot);
+    expect(out.guestWallView).toContainEqual(line(63,200,63,255));
+    expect(out.stairs).toEqual(n.stairs);
+    n.doors!.push(line(57,185,76,185));
+    expect(pavilionRooms(sheet,n).guestWallView).not.toContainEqual(foot);
+  });
+});
