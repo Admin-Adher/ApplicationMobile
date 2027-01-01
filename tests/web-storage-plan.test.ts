@@ -5,6 +5,7 @@ import {afterAll,afterEach,beforeAll,beforeEach,describe,expect,it,vi} from 'vit
 
 const mocks=vi.hoisted(()=>({
   client:vi.fn(),session:vi.fn(),rpc:vi.fn(),from:vi.fn(),visible:vi.fn(),rate:vi.fn(),sign:vi.fn(),
+  reader:vi.fn(),stamp:vi.fn(),lookup:vi.fn(),confirm:vi.fn(),
 }));
 vi.mock('next/server',()=>({NextResponse:Response}));
 vi.mock('@supabase/supabase-js',()=>({createClient:mocks.client}));
@@ -12,8 +13,11 @@ vi.mock('@/lib/server-auth',()=>vi.importActual('../vercel-app/lib/server-auth')
 vi.mock('@/lib/private-media-server',()=>vi.importActual('../vercel-app/lib/private-media-server'));
 vi.mock('@/lib/rateLimit',()=>({checkRateLimit:mocks.rate}));
 vi.mock('@/lib/r2',()=>({presignR2Read:mocks.sign}));
+vi.mock('../vercel-app/lib/plan-reader-acl',async load=>({
+  ...await load<typeof import('../vercel-app/lib/plan-reader-acl')>(),planReader:mocks.reader,
+}));
 
-const owner='reader', id='drawing', ref='btmedia://asset';
+const owner='00000000-0000-4000-8000-000000000001', id='drawing', ref='btmedia://asset';
 const authority={user_id:owner,organization_id:'org',role:'conducteur',membership_status:'active'};
 const control={enabled:true,details:{minimum_media_protocol:1}};
 const row={resource_type:'site_plans',resource_id:id,asset_id:'asset',organization_id:'org',
@@ -26,7 +30,7 @@ const membership='get_authorization_context_for_user',gate='server_get_private_m
 let post:(request:Request)=>Promise<Response>;
 function read(body:unknown=input,signal?:AbortSignal,platform='web'){
   return post(new Request('https://test.invalid/api/storage/resolve',{method:'POST',signal,headers:{
-    authorization:'Bearer example','x-buildtrack-client':platform,'x-buildtrack-media-protocol':'1',
+    authorization:'Bearer example','x-buildtrack-client':platform,'x-buildtrack-media-protocol':'1','content-type':'application/json',
   },body:JSON.stringify(body)}));
 }
 function calls(){return mocks.rpc.mock.calls.map(([name])=>name);}
@@ -43,12 +47,13 @@ beforeAll(async()=>{
 afterAll(()=>{vi.unstubAllGlobals();});
 beforeEach(()=>{
   vi.resetAllMocks();
+  vi.stubEnv('VERCEL_ENV','test');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://test.invalid');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY','anon');
   vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY','service');
   mocks.client.mockImplementation((_url,key,options)=>{
     if(key==='service')return {auth:{getUser:mocks.session},rpc:mocks.rpc};
-    if(key==='anon' && options.global.headers.Authorization==='Bearer example')return {from:mocks.from};
+    if(key==='anon' && options.global.headers.Authorization==='Bearer example')return {from:mocks.from,rpc:mocks.stamp};
     throw Error('Unexpected credentials');
   });
   mocks.from.mockReturnValue({select:(field:string)=>field==='id'?{in:mocks.visible}:undefined});
@@ -65,6 +70,117 @@ beforeEach(()=>{
   mocks.sign.mockResolvedValue({url:'https://test.invalid/signed'});
 });
 afterEach(()=>vi.unstubAllEnvs());
+
+describe('Production single web plan principal',()=>{
+  const ticket={actor:owner,stamp:'a'.repeat(64)};
+  const grant={data:{visible:{id},service:batch},confirm:mocks.confirm};
+  beforeEach(()=>{
+    vi.stubEnv('VERCEL_ENV','production');
+    vi.stubEnv('BT_PLAN_ACL_V1','fixture');
+    mocks.stamp.mockImplementation(()=>({abortSignal:async()=>({data:ticket})}));
+    mocks.reader.mockReturnValue(mocks.lookup);
+    mocks.lookup.mockResolvedValue(grant);
+  });
+  it('uses the live actor once per opening, ignoring client ownership claims',async()=>{
+    for(let i=0;i<2;i++){
+      const response=await read({...input,owner:'foreign',refs:['  '+ref+' ']});
+      expect(response.status).toBe(200);
+      expect((await response.json()).assets[0].ref).toBe(ref);
+    }
+    expect(mocks.session).not.toHaveBeenCalled();
+    expect(mocks.stamp).toHaveBeenCalledTimes(2);
+    expect(mocks.stamp).toHaveBeenCalledWith('plan_reader_stamp_v1');
+    expect(mocks.rate).toHaveBeenCalledTimes(2);
+    expect(mocks.rate).toHaveBeenCalledWith('storage-resolve:'+owner,180,60000);
+    expect(mocks.lookup).toHaveBeenCalledWith(ticket,{kind:'pdf',plan:id,scope:ref},
+      expect.objectContaining({rpc:mocks.stamp}),expect.any(AbortSignal));
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.sign).toHaveBeenCalledTimes(2);
+  });
+  it('keeps visibility and owner-scoped registry reads on a miss',async()=>{
+    mocks.lookup.mockResolvedValue({confirm:mocks.confirm});
+    expect((await read()).status).toBe(200);
+    expect(mocks.session).not.toHaveBeenCalled();
+    expect(mocks.visible).toHaveBeenCalledWith('id',[id]);
+    expect(mocks.rpc).toHaveBeenCalledWith(aggregate,{p_user_id:owner,p_refs:[ref]});
+    expect(mocks.confirm).toHaveBeenCalledWith(grant.data);
+    mocks.visible.mockResolvedValueOnce({data:[]});
+    expect((await (await read()).json()).assets).toEqual([]);
+    expect(mocks.sign).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    [{data:null},401],[{status:403,error:{}},401],[{status:503,error:{}},503],
+    [{data:{actor:owner,stamp:'malformed'}},503],
+  ] as const)('never retries a missing, denied or broken proof #$#',async(reply,status)=>{
+    mocks.stamp.mockReturnValue({abortSignal:async()=>reply});
+    expect((await read()).status).toBe(status);
+    for(const fn of [mocks.session,mocks.rate,mocks.lookup,mocks.rpc,mocks.sign])expect(fn).not.toHaveBeenCalled();
+  });
+  it('checks protocol, quota, actor and exact asset before signing',async()=>{
+    mocks.rate.mockReturnValueOnce({allowed:false,retryAfterSeconds:5});
+    expect((await read()).status).toBe(429);
+    expect(mocks.lookup).not.toHaveBeenCalled();
+    for(const [patch,status] of [
+      [{control:{enabled:true,details:{minimum_media_protocol:2}}},426],
+      [{authority:{...authority,user_id:'foreign'}},503],
+      [{candidates:[{...row,asset_id:'foreign'}]},200],
+    ] as const){
+      mocks.lookup.mockResolvedValueOnce({...grant,data:{visible:{id},service:{...batch,...patch}}});
+      expect((await read()).status).toBe(status);
+    }
+    expect(mocks.session).not.toHaveBeenCalled();
+    expect(mocks.sign).not.toHaveBeenCalled();
+  });
+  it('cancels the stamp with the request before charging or reading the grant',async()=>{
+    const stop=new AbortController();
+    mocks.stamp.mockReturnValue({abortSignal:async()=>{stop.abort();return {data:ticket};}});
+    expect((await read(input,stop.signal)).status).toBe(499);
+    expect(mocks.rate).not.toHaveBeenCalled();
+    expect(mocks.lookup).not.toHaveBeenCalled();
+  });
+  it('does not authorize a partial payload when the upload is abandoned',async()=>{
+    const stop=new AbortController();
+    const request=new Request('https://test.invalid/api/storage/resolve',{method:'POST',
+      signal:stop.signal,headers:{authorization:'Bearer example','x-buildtrack-client':'web','content-type':'application/json'},
+      body:new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode('{"refs":'));}}),
+      duplex:'half',
+    } as RequestInit);
+    const result=post(request);
+    stop.abort();
+    expect((await result).status).toBe(499);
+    for(const fn of [mocks.session,mocks.stamp,mocks.rate,mocks.lookup,mocks.sign])expect(fn).not.toHaveBeenCalled();
+  });
+  it('refuses mismatched authority from the compatibility lookup',async()=>{
+    mocks.lookup.mockResolvedValue({confirm:mocks.confirm});
+    mocks.rpc.mockResolvedValueOnce({error:{code:'PGRST202'}})
+      .mockResolvedValueOnce({data:[{...authority,user_id:'other'}]});
+    expect((await read()).status).toBe(503);
+    expect(mocks.session).not.toHaveBeenCalled();
+    expect(mocks.sign).not.toHaveBeenCalled();
+  });
+  it('does not fall back if the reader fails or grant publication is rejected',async()=>{
+    mocks.lookup.mockRejectedValueOnce(Error('unavailable')).mockResolvedValueOnce({confirm:mocks.confirm});
+    mocks.confirm.mockRejectedValueOnce(Error('revoked'));
+    expect((await read()).status).toBe(503);
+    expect((await read()).status).toBe(503);
+    expect(mocks.session).not.toHaveBeenCalled();
+    expect(mocks.sign).not.toHaveBeenCalled();
+    expect(calls()).toEqual([aggregate]);
+  });
+  it('leaves batches, other clients, oversized requests and preview on the original bearer path',async()=>{
+    await read({refs:[ref],webBatch:true});
+    await read({...input,refs:[ref,'photo']});
+    await read({...input,planHint:'bad,id'});
+    await read(input,undefined,'android');
+    await read({...input,padding:'x'.repeat(5000)});
+    vi.stubEnv('VERCEL_ENV','preview');
+    mocks.reader.mockReturnValue(undefined);
+    await read();
+    expect(mocks.session).toHaveBeenCalledTimes(6);
+    expect(mocks.rate).toHaveBeenCalledTimes(6);
+    expect(mocks.lookup).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('Private web plan reads',()=>{
   it('starts the registry and bearer RLS together, signs only when both approve and never reuses a grant',async()=>{

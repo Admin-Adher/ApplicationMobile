@@ -13,7 +13,35 @@ type BuildTrackAccessProps = {
   language: SupportedLang;
   onLanguageChange: (language: SupportedLang) => void | Promise<void>;
   sessionExpired?: boolean;
+  recovery?: { step: 'session' | 'profile'; retry: () => void; signOut?: () => void; missingProfile?: boolean };
 };
+
+const recoveryText = {
+  fr: {
+    session: 'Vérification de la session impossible',
+    profile: 'Chargement du profil impossible',
+    hint: 'Réessayez dans un instant. Si vous avez une clé de lecture 3D, vous pouvez ouvrir le lecteur directement.',
+    reader: 'Lecteur 3D privé',
+  },
+  en: {
+    session: 'Unable to verify your session',
+    profile: 'Unable to load your profile',
+    hint: 'Try again in a moment. If you have a 3D access key, you can open the viewer directly.',
+    reader: 'Private 3D viewer',
+  },
+  es: {
+    session: 'No se pudo verificar tu sesión',
+    profile: 'No se pudo cargar tu perfil',
+    hint: 'Vuelve a intentarlo en unos instantes. Si tienes una clave de acceso 3D, puedes abrir el visor directamente.',
+    reader: 'Visor 3D privado',
+  },
+};
+
+export function PrivateReaderLink({ language }: { language: SupportedLang }) {
+  return <a href="/lecture-3d" referrerPolicy="no-referrer" style={{ color: 'inherit', fontWeight: 650, textDecoration: 'underline', textUnderlineOffset: '3px' }}>
+    {recoveryText[language].reader}
+  </a>;
+}
 
 type AccessView = 'signin' | 'recovery' | 'recovery_sent';
 
@@ -44,6 +72,7 @@ export function BuildTrackAccess({
   language,
   onLanguageChange,
   sessionExpired = false,
+  recovery,
 }: BuildTrackAccessProps) {
   const t = useMemo(() => createWebT(language), [language]);
   const [view, setView] = useState<AccessView>('signin');
@@ -148,7 +177,20 @@ export function BuildTrackAccess({
         <section className={styles.accessPanel} aria-labelledby="buildtrack-access-title">
           <div className={styles.mobileBrand}><BuildTrackBrand size="sm" /></div>
 
-          {view === 'signin' && (
+          {recovery ? (
+            <div className={styles.sentState}>
+              <span className={styles.panelIcon}><AccessIcon name="lock" /></span>
+              <h2 id="buildtrack-access-title">{recoveryText[language][recovery.step]}</h2>
+              <p className={styles.panelIntro} role="alert">
+                {recovery.missingProfile ? t('login.missingProfile') : recoveryText[language].hint}
+              </p>
+              <button className={styles.primaryAction} type="button" onClick={recovery.retry}>
+                <span>{t('plans.retry')}</span><AccessIcon name="arrow" />
+              </button>
+              <div className={styles.secondaryAction}><PrivateReaderLink language={language} /></div>
+              {recovery.signOut && <button className={styles.secondaryAction} type="button" onClick={recovery.signOut}>{t('common.logout')}</button>}
+            </div>
+          ) : view === 'signin' && (
             <>
               <p className={styles.panelEyebrow}>{t('login.eyebrow')}</p>
               <h2 id="buildtrack-access-title">{t('login.title')}</h2>
@@ -211,11 +253,12 @@ export function BuildTrackAccess({
                   {busy ? <i className={styles.buttonSpinner} aria-hidden="true" /> : <AccessIcon name="arrow" />}
                 </button>
               </form>
+              <div className={styles.secondaryAction}><PrivateReaderLink language={language} /></div>
               <p className={styles.accessFoot}>{t('auth.managedAccess')}</p>
             </>
           )}
 
-          {view === 'recovery' && (
+          {!recovery && view === 'recovery' && (
             <>
               <button className={styles.backButton} type="button" onClick={() => openView('signin')}>{t('auth.recovery.back')}</button>
               <span className={styles.panelIcon}><AccessIcon name="mail" /></span>
@@ -249,7 +292,7 @@ export function BuildTrackAccess({
             </>
           )}
 
-          {view === 'recovery_sent' && (
+          {!recovery && view === 'recovery_sent' && (
             <div className={styles.sentState} role="status">
               <span className={styles.panelIcon}><AccessIcon name="mail" /></span>
               <p className={styles.panelEyebrow}>{t('auth.recovery.eyebrow')}</p>

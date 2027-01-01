@@ -1,12 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Session } from '@supabase/supabase-js';
 import { supabaseBrowser } from '@/lib/supabase-browser';
-import {
-  authenticatedWorkspaceState,
-  type AuthenticatedWorkspaceState,
-} from '@/lib/authenticated-workspace-state';
+import type { AuthenticatedWorkspaceState } from '@/lib/authenticated-workspace-state';
+import { restoreWorkspaceSession } from '@/lib/workspace-session-restore';
 
 type UseAuthenticatedWorkspaceSessionOptions = {
   onAuthenticatedUserChange: (userId: string | null) => void;
@@ -21,7 +18,8 @@ export function useAuthenticatedWorkspaceSession({
   onAuthenticatedUserChange,
 }: UseAuthenticatedWorkspaceSessionOptions) {
   const [state, setState] = useState<AuthenticatedWorkspaceState>({ status: 'checking' });
-  const hadSessionRef = useRef(false);
+  const retryRef = useRef<(() => void) | null>(null);
+  const retry = useCallback(() => { retryRef.current?.(); }, []);
   const intendedSignOutRef = useRef(false);
   const scopeChangeRef = useRef(onAuthenticatedUserChange);
 
@@ -30,39 +28,28 @@ export function useAuthenticatedWorkspaceSession({
   }, [onAuthenticatedUserChange]);
 
   useEffect(() => {
-    let alive = true;
-    let authEventObserved = false;
-
-    const applySession = (session: Session | null, event?: string) => {
-      if (!alive) return;
-      const intendedSignOut = intendedSignOutRef.current;
-      scopeChangeRef.current(session?.user?.id ?? null);
-      const nextState = authenticatedWorkspaceState(session, {
-        event,
-        hadSession: hadSessionRef.current,
-        intendedSignOut,
-      });
-      if (session) hadSessionRef.current = true;
-      if (event === 'SIGNED_OUT') intendedSignOutRef.current = false;
-      setState(nextState);
-    };
-
-    void supabaseBrowser.auth.getSession().then(({ data }) => {
-      if (!alive || authEventObserved) return;
-      applySession(data.session ?? null);
-    }).catch(() => {
-      if (!alive || authEventObserved) return;
-      applySession(null);
+    const restoration = restoreWorkspaceSession(() => supabaseBrowser.auth.getSession(), next => {
+      if (next.status !== 'checking') {
+        scopeChangeRef.current(next.status === 'authenticated' ? next.user.id : null);
+      }
+      setState(next);
     });
-
+    retryRef.current = restoration.retry;
     const { data: subscription } = supabaseBrowser.auth.onAuthStateChange((event, session) => {
-      authEventObserved = true;
-      applySession(session, event);
+      restoration.event(event, session, intendedSignOutRef.current);
+      if (event === 'SIGNED_OUT') intendedSignOutRef.current = false;
     });
-
+    const resume = () => {
+      if (!document.hidden && navigator.onLine) restoration.retry();
+    };
+    window.addEventListener('online', resume);
+    document.addEventListener('visibilitychange', resume);
     return () => {
-      alive = false;
+      restoration.close();
+      retryRef.current = null;
       subscription.subscription.unsubscribe();
+      window.removeEventListener('online', resume);
+      document.removeEventListener('visibilitychange', resume);
     };
   }, []);
 
@@ -73,5 +60,5 @@ export function useAuthenticatedWorkspaceSession({
     return error;
   }, []);
 
-  return { state, signOut };
+  return { state, signOut, retry };
 }
