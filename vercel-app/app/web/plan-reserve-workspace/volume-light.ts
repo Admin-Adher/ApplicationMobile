@@ -410,6 +410,20 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(cut)panel(subQuad(q,.06,.55,.94,.92),top,top+.004,side,front);
     }
   }
+  // Cap the enclosed compartment at the same plane as its returns.
+  // The strokes are a section convention, not a material or a door.
+  function liningInsert(q:Point[],cut:boolean){
+    if(q.length!==4||!q.every(p=>Number.isFinite(p.x+p.y)))return;
+    const top=cut ? .12 : 1;
+    const fill:RGB=blue?[183,205,228]:[212,214,209];
+    const ink:RGB=blue?[134,160,197]:[165,170,165];
+    panel(q,0,top,white,fill);
+    if(cut)for(const y of [.23,.52,.81]){
+      const stroke=[quadAt(q,.05,y+.125),quadAt(q,.95,y-.125),
+        quadAt(q,.95,y-.103),quadAt(q,.05,y+.147)];
+      panel(stroke,top,top+.0001,ink,ink);
+    }
+  }
   function wallPanel(points:Point[]){panel(points,0,1,white,crown);}
   function backing(points:Point[]){
     panel(points,levels?.headboardBase??0,levels?.headboard??.32*Math.min(1,nominalRise/rise),
@@ -835,7 +849,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     return furniture(kind,q);
   };
-  return {depth,railPixels,platform,strip,bedside,lift:(q:Point[],cut:boolean,empty=false)=>liftCar(q,cut,panel,empty),casement:(a:Point,b:Point,gauge:number,cut:boolean,deep:boolean)=>revealWindow(a,b,gauge,sine,cut,blue,deep,strip),voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),tableLamp:(q:Point[],desk=false)=>readingLamp(q,panel,desk ? .818*.32 : bedsideRise({rise,nominalRise,elevation:profile})/rise,blue,detail),serviceModule,fitting,recyclingUnit,lining,wallDetail,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,sittingPiece,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
+  return {depth,railPixels,platform,strip,bedside,lift:(q:Point[],cut:boolean,empty=false)=>liftCar(q,cut,panel,empty),casement:(a:Point,b:Point,gauge:number,cut:boolean,deep:boolean)=>revealWindow(a,b,gauge,sine,cut,blue,deep,strip),voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),tableLamp:(q:Point[],desk=false)=>readingLamp(q,panel,desk ? .818*.32 : bedsideRise({rise,nominalRise,elevation:profile})/rise,blue,detail),serviceModule,fitting,recyclingUnit,lining,wallDetail,liningInsert,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,sittingPiece,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -1241,6 +1255,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
           f.chairs.some(q=>q.some(t=>insideRoom(t,[a,b,{x:2*c.x-b.x,y:2*c.y-b.y},{x:2*d.x-a.x,y:2*d.y-a.y}]))));
       for(const q of bedsides)mesh.bedside({...q,ring:q.ring.map(screen)});
       for(const q of f.serviceVoids??[])mesh.voidFloor(q.map(screen));
+      for(const q of f.liningInserts??[])mesh.liningInsert(q.map(screen),cutaway);
       for(const q of f.wallHatches??[])mesh.wallDetail(q.map(screen),true,cutaway);
       for(const q of f.wallPanels??[])mesh.wallDetail(q.map(screen),false,cutaway);
       for(const q of f.liftWells??[])mesh.lift(q.map(screen),cutaway,true);
