@@ -117,3 +117,41 @@ describe('Patio rear partition and sliding access',()=>{
     expect(result.thresholds).toBeUndefined();
   });
 });
+
+function balcony(omit=''){
+  const width=400,height=300,pixels=new Uint32Array(width*height).fill(0xffffffff);
+  const p=(x:number,y:number)=>({x:(200+x)*100/width,y:(150+y)*100/height});
+  const line=(x:number,y:number,r:number,b:number)=>({a:p(x,y),b:p(r,b)});
+  const guard=line(0,0,-75,0),lip=line(-72,-15,0,-15),cheek=line(67,-15,75,-15);
+  const side=line(0,-15,0,-74),tail=line(75,0,45,0);
+  const level:VolumeLevel={id:'unit',label:'',width,height,pins:[],rooms:[],
+    footprints:[[p(-75,-115),p(75,-115),tail.a,guard.b]],
+    rails:[guard],openings:[line(-71,-73,-4,-73),line(0,-15,67,-15)],
+    structuralWalls:[side,lip,line(42,0,0,0),tail,cheek]};
+  for(let y=-80;y<=2;y++)for(let x=-75;x<=75;x++){
+    const edge=Math.abs(y)<=1&&(omit!=='edge'||x<40||x>46);
+    const glass=x<0?Math.abs(y+73)<=1:omit!=='overlap'&&Math.abs(y+19)<=1;
+    if(edge||glass||Math.abs(y+15)<=1||Math.abs(y+10.5)<=1||omit==='solid'&&y>=-15)
+      pixels[(150+y)*width+200+x]=0xff000000;
+  }
+  if(omit==='gauge')level.structuralWalls![1].widthPct=.4;
+  if(omit==='door')level.doors=[line(36,0,52,0)];
+  if(omit==='rail')level.rails!.push(line(0,0,75,0));
+  if(omit==='side')level.structuralWalls!.shift();
+  return {sheet:{width,height,pixels},level,guard,lip,cheek,side,tail};
+}
+
+describe('Adjacent balcony and flush glazing',()=>{
+  it('keeps the balcony guard, the solid cheek and both openings',()=>{
+    const {sheet,level,guard,lip,cheek,side,tail}=balcony();
+    const result=recessRails(sheet,level);
+    expect(result.structuralWalls).toEqual([side,cheek]);
+    expect(result.rails).toEqual([guard,lip,{a:guard.a,b:tail.a}]);
+    expect(result.openings).toBe(level.openings);
+    expect(recessRails(sheet,result)).toBe(result);
+  });
+  it.each(['edge','solid','overlap','gauge','door','rail','side'])('preserves disputed edges (%s)',reason=>{
+    const {sheet,level}=balcony(reason);
+    expect(recessRails(sheet,level)).toBe(level);
+  });
+});

@@ -3,9 +3,77 @@ import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import type {VolumeLevel} from './volume-geometry';
 import type {WallTrace} from './volume-walls';
 
+export function recessRails(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
+  return balconyRails(sheet,slattedRecess(sheet,level));
+}
+
+// Side-by-side openings: one is recessed behind a balcony, the other
+// sits on its front line. Follow the already identified outer rail.
+function balconyRails(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
+  const {pixels,width:w,height:h}=sheet,{structuralWalls:walls,openings,rails}=level;
+  if(level.purpose||level.cover||!level.footprints?.length||!walls?.length||walls.length>900||
+     !openings?.length||openings.length>128||!rails?.length||rails.length>128||
+     !Number.isInteger(w)||!Number.isInteger(h)||Math.min(w,h)<200||Math.max(w,h)>2400||pixels.length!==w*h)return level;
+  for(const guard of rails)for(const origin of [guard.a,guard.b]){
+    const far=origin===guard.a?guard.b:guard.a;
+    const dx=(origin.x-far.x)*w/100,dy=(origin.y-far.y)*h/100,L=Math.hypot(dx,dy);
+    if(!(L>48&&L<180))continue;
+    const c=dx/L,s=dy/L;
+    const local=(q:Point)=>{
+      const x=(q.x-origin.x)*w/100,y=(q.y-origin.y)*h/100;
+      return {x:x*c+y*s,y:y*c-x*s};
+    };
+    const span=(q:WallTrace)=>{
+      const a=local(q.a),b=local(q.b);
+      return {q,l:Math.min(a.x,b.x),r:Math.max(a.x,b.x),t:Math.min(a.y,b.y),b:Math.max(a.y,b.y)};
+    };
+    const glass=openings.map(span).filter(v=>v.b-v.t<1&&v.r-v.l>.75*L&&v.r-v.l<1.08*L);
+    const inset=glass.find(v=>Math.abs(v.l+L)<.1*L&&Math.abs(v.r)<.1*L&&v.t>-1.2*L&&v.b<-.7*L);
+    const front=glass.find(v=>Math.abs(v.l)<3&&v.t>-.27*L&&v.b<-.13*L);
+    if(!inset||!front)continue;
+    const y=front.t,traces=walls.map(q=>({...span(q),q}));
+    const lip=traces.find(v=>!v.q.widthPct&&Math.abs(v.l-inset.l)<3&&Math.abs(v.r-front.l)<1&&
+      Math.abs(v.t-y)<1&&v.b-v.t<1);
+    const cheek=traces.find(v=>Math.abs(v.l-front.r)<1&&v.r>front.r+2&&Math.abs(v.r-L)<.1*L&&
+      Math.abs(v.t-y)<1&&v.b-v.t<1);
+    if(!lip||!cheek||!traces.some(v=>Math.abs(v.l)<3&&v.r-v.l<1&&Math.abs(v.b-y)<2&&v.t<=inset.t+2))continue;
+    const edge=traces.filter(v=>!v.q.widthPct&&v.l>=-1&&v.r<=cheek.r+1&&v.t>-1&&v.b<1)
+      .sort((a,b)=>a.l-b.l);
+    const last=edge[edge.length-1];
+    if(!last||Math.abs(edge[0].l)>1||Math.abs(last.r-cheek.r)>1||
+       edge.some((v,i)=>i&&Math.abs(v.l-edge[i-1].r)>4))continue;
+    const remove=new Set([lip.q,...edge.map(v=>v.q)]);
+    if([...rails.filter(q=>q!==guard),...openings.filter(q=>q!==front.q),...level.sliders??[],
+        ...level.doors??[],...level.passages??[],...level.thresholds??[],...level.slidingAccess??[],
+        ...walls.filter(q=>q!==cheek.q&&!remove.has(q))]
+      .map(span).some(v=>v.l<cheek.r-2&&v.r>lip.l+2&&v.t<2&&v.b>y+2))continue;
+    const ink=(x:number,t:number)=>{
+      const i=Math.floor(origin.x*w/100+c*x-s*t),j=Math.floor(origin.y*h/100+s*x+c*t);
+      if(i<0||i>=w||j<0||j>=h)return 0;
+      const z=pixels[i+j*w];
+      return 255-((z&255)+(z>>>8&255)+(z>>>16&255))/3;
+    };
+    // Both spans share the same two fine rails and a clear exterior strip.
+    // The wider overlapping leaf must occur only at the forward glazing.
+    const row=(l:number,r:number,t:number)=>{
+      let sum=0,n=0;
+      for(let x=l+4;x<r-4;x++){sum+=ink(x,t);n++;}
+      return sum/n;
+    };
+    if([inset,front].some(({l,r})=>row(l,r,y)<175||row(l,r,.7*y)<160||row(l,r,.4*y)>40||row(l,r,0)<165)||
+      row(inset.l,inset.r,inset.t)<160||row(inset.l,inset.r,y*1.25)>45||row(front.l,front.r,y*1.25)<150)continue;
+    let gap=false;
+    for(let x=1;x<cheek.r-1;x++)if(Math.max(ink(x,-.75),ink(x,0),ink(x,.75))<85)gap=true;
+    if(gap)continue;
+    const end=local(last.q.a).x>local(last.q.b).x?last.q.a:last.q.b;
+    return {...level,structuralWalls:walls.filter(q=>!remove.has(q)),rails:[...rails,lip.q,{a:origin,b:end}]};
+  }
+  return level;
+}
+
 // Two glazed rooms separated by a slatted recess. The parallel lines
 // outside the tracks describe the sill and the slab edge.
-export function recessRails(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
+function slattedRecess(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
   const {pixels,width:w,height:h}=sheet,{structuralWalls:walls,sliders,footprints}=level;
   if(level.purpose||!walls?.length||walls.length>900||!sliders?.length||sliders.length>80||
      !footprints?.length||!Number.isInteger(w)||!Number.isInteger(h)||Math.min(w,h)<200||
