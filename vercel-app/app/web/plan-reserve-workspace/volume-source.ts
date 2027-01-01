@@ -1,3 +1,4 @@
+import {poolTerrace} from './volume-pool-terrace';
 import {wellAccess} from './volume-well-access';
 import {facadeJoints} from './volume-facade-joints';
 import {sleepingTraces} from "./volume-sleeping-traces";
@@ -472,7 +473,7 @@ export async function sheetGeometry(
       const base=partitionMemory(pixels,pools);
       const recovered=twinBays(pixels,base,sanitary);
       const joined=facadeJoints(pixels,sleepingTraces(pixels,recovered));
-      return sanitary?wellAccess(pixels,joined):joined;
+      return poolTerrace(pixels,sanitary?wellAccess(pixels,joined):joined,analysis.lines);
     };
     level={...finish(result.level,watch),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
