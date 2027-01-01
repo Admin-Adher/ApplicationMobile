@@ -38,7 +38,11 @@ export function wetBays(sheet:SheetPixels,base:VolumeLevel):VolumeLevel{
       const spans=walls.map(limits);
       const back=spans.find(q=>q.t>-34&&q.b<-19&&q.b-q.t<1&&q.l<4&&q.r>e.r);
       const cross=spans.find(q=>q.l>d.r-2&&q.l<e.l&&q.r<e.l+2&&Math.abs(q.t-Y)<1&&q.b-q.t<1);
-      const rear=spans.find(q=>q.t>33&&q.b<51&&q.b-q.t<1&&q.l<e.l&&q.r>e.r);
+      const straight=spans.find(q=>q.t>33&&q.b<51&&q.b-q.t<1&&q.l<e.l&&q.r>e.r);
+      // A sloping false rear can carry the whole fixture group into
+      // the lobby. Require the same skew on both stalls and the vanity.
+      const tilted=straight?[]:spans.filter(q=>q.t>36&&q.t<45&&q.b-q.t>4&&q.b-q.t<10&&q.l<0&&q.l>-6&&q.r>e.r&&q.r<65);
+      const rear=straight??(tilted.length===1?tilted[0]:undefined);
       if(!back||!cross||!rear)continue;
       const ink=(x:number,y:number)=>{
         const q=p(x,y),i=Math.floor(q.x*width/100),j=Math.floor(q.y*height/100);
@@ -79,7 +83,28 @@ export function wetBays(sheet:SheetPixels,base:VolumeLevel):VolumeLevel{
         const [a,,b]=f.ring.map(local);
         return Math.abs((a.x+b.x)/2-x)<9&&Math.abs((a.y+b.y)/2-y)<8;
       });
-      const wc=match('wcBowl',40,Y+16),shower=match('shower',21,Y+16),sink=match('vanitySingle',30,top+6);
+      const wc=match('wcBowl',40,Y+16),shower=match('shower',21,Y+16);
+      let sink=match('vanitySingle',30,top+6);
+      if(!straight){
+        if(wc<0||shower<0||sink>=0||Math.abs(end-toilet)>1||Math.abs(toilet-rear.t)>3||
+           Math.max(...[3,4,5,6,7,8,9].map(y=>count(i=>ink(24+i,top+y)<213,12)))<.6)continue;
+        const skew=(rear.b-rear.t)/(rear.r-rear.l);
+        const follows=(i:number,horizontal=false)=>{
+          const q=fittings[i].ring.map(local),a=q[0],b=q[1];
+          const dx=b.x-a.x,dy=b.y-a.y;
+          return Math.abs((horizontal?dy/dx:-dx/dy)-skew)<.015;
+        };
+        if(!follows(wc)||!follows(shower))continue;
+        const displaced=fittings.flatMap((f,i)=>{
+          if(f.room||f.kind!=='vanitySingle'||f.ring.length!==4||!follows(i,true))return [];
+          const q=f.ring.map(local);
+          if(q[1].x-q[0].x<40||!q.every(p=>p.x>1&&p.x<60&&p.y>bottom+14&&p.y<bottom+45))return [];
+          const support=(a:Point,b:Point)=>count(j=>ink(a.x+(b.x-a.x)*j/20,a.y+(b.y-a.y)*j/20)<190);
+          return Math.max(support(q[0],q[1]),support(q[2],q[3]))<.6?[i]:[];
+        });
+        if(displaced.length!==1)continue;
+        sink=displaced[0];
+      }
       if([wc,shower,sink].some(i=>i<0)){
         // On unlabelled sheets also require the bowl outline, the head
         // symbol and a basin in the hatch before recovering any furniture.
@@ -87,11 +112,17 @@ export function wetBays(sheet:SheetPixels,base:VolumeLevel):VolumeLevel{
           count(i=>ink(13+i%6,Y+15+Math.floor(i/6))<193,36)<.12||
           count(i=>ink(24+i%12,top+3+Math.floor(i/12))<213,84)<.1)continue;
       }
+      const baseRear=walls[spans.indexOf(rear)];
       const add:typeof walls=[];
       // Clip only the traced stubs within this compartment. Keep long
       // shared walls beyond the joint and all four original door stops.
       walls=walls.filter(w=>{
         const q=limits(w);
+        if(!straight){
+          if(w===baseRear)return false;
+          if(q.l>55&&q.r<65&&Math.abs(q.t-Y)<1&&q.b>bottom&&q.b<bottom+15&&
+             Math.abs((q.r-q.l)/(q.b-q.t)-(rear.b-rear.t)/(rear.r-rear.l))<.015)return false;
+        }
         if(q.l>20&&q.r<36&&Math.abs(q.t-Y)<2&&Math.abs(q.b-rear.t)<9)return false;
         if(q.l>-7&&q.r<10&&q.r-q.l>6&&q.t>Y+12&&q.t<last&&q.b>last+20&&
            spans.some(v=>v.l<0&&v.r-v.l<1&&v.t<q.t&&v.b>q.b-5)&&upright(-2.5)>.7)return false;

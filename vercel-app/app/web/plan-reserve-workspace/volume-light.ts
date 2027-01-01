@@ -882,7 +882,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     if(!run?.ascent||!polygon)return;
     const delta=run.arrival ? f.rise*f.stairFactor : 0;
     const exterior=run.exterior;
-    const complete=[...polygon,...run.fold?.lower??[],...run.landing??[],...exterior?.tail??[],...exterior?.entry??[],...cutaway?[]:exterior?.bridge??[]];
+    const complete=[...polygon,...run.fold?.lower??[],...run.landing??[],...exterior?.turn?.flat()??[],...exterior?.tail??[],...exterior?.entry??[],...cutaway?[]:exterior?.bridge??[]];
     const xs=complete.map(p=>p.x),ys=complete.map(p=>p.y);
     const x0=Math.max(0,Math.floor((padX+Math.min(...xs)-2)*scale));
     const y0=Math.max(0,Math.floor((padY+Math.min(...ys)+delta-f.rise*(f.stairFactor+.4)-2)*scale));
@@ -913,7 +913,18 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       mesh.stair(upper,run.steps-n,-1,factor-join,join,factor);
       if(!cutaway&&exterior.bridge)mesh.platform(exterior.bridge.map(screen),factor);
     }else{
-      mesh.stair(upper,run.steps,run.ascent,factor*(exterior?.visibleFraction??1),0,factor);
+      const top=factor*(exterior?.visibleFraction??1);
+      mesh.stair(upper,run.steps,run.ascent,top,0,factor);
+      // The cut outlines the return, not its height. Continue the last
+      // visible tread only in the single-flight representation.
+      if(exterior?.visibleFraction&&exterior.turn){
+        const panels=exterior.turn.map(q=>q.map(screen));
+        for(const q of panels)mesh.platform(q,top);
+        const [[c,d,h,l],[,,e,r],[,foot,g]]=panels;
+        const gauge=Math.hypot(c.x-d.x,(c.y-d.y)/Math.sin(f.tilt))*.065;
+        for(const [a,b] of [[c,l],[l,r],[r,e],[e,g],[g,foot],[foot,h],[h,d]])
+          mesh.strip(a,b,gauge,top,top+.055,blue?[98,122,150]:[142,127,108],blue?[173,193,215]:[211,194,172]);
+      }
     }
     if(exterior&&!cutaway)mesh.platform(exterior.entry.map(screen),run.arrival?factor:0);
     mesh.finish();
