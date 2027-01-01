@@ -74,7 +74,7 @@ export function guestDetails(space:RowSpace,n:VolumeLevel,bays:Bay[]):VolumeLeve
       if(r>2.5&&hits>=15&&clear>=3&&lamps.length<120&&!lamps.some(q=>abs(box(q).x-x)<6&&abs(box(q).y-y)<6))
         lamps.push(rect(x-r,y-r,x+r,y+r));
     }
-    for(const q of n.headboardBackings?.filter(inRoom)??[]){
+    for(const q of n.headboardBackings??[]){
       const [a,b,c,d]=q;
       if(abs(X(a)-head)<1&&abs(X(b)-head)<1&&abs(X(c)-edge)<2&&abs(X(d)-edge)<2&&
         group.some(z=>abs(z.t-box(q).t)<1&&abs(z.b-box(q).b)<1))
@@ -84,7 +84,7 @@ export function guestDetails(space:RowSpace,n:VolumeLevel,bays:Bay[]):VolumeLeve
     const sofa=n.sofas?.filter(q=>q.length===4&&inRoom(q)).map(box);
     if(sofa?.length!==1||sofa[0].t<stands[1].b||abs(X(sofa[0].q[0])-head)>2||abs(X(sofa[0].q[1])-head)>2)continue;
     const couch=sofa[0],shift=edge-X(couch.q[0]);
-    if(abs(shift)<7&&dir*shift<=0)moved.set(couch.q,couch.q.map(p=>P(X(p)+shift,Y(p))));
+    if(abs(shift)<8&&dir*shift<=0)moved.set(couch.q,couch.q.map(p=>P(X(p)+shift,Y(p))));
     // Follow the faint rug outline from behind the foot bench to
     // the settee. Reject borders supported by furniture alone.
     const bench=n.benches?.filter(inRoom).map(box);

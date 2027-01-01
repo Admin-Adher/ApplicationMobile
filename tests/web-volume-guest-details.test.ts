@@ -29,10 +29,18 @@ describe('Guest details',()=>{
   it('fits the rear to the face, preserving the front and both mattress corners',()=>{
     const {space,n,bays}=example(),copy=structuredClone(n),out=guestDetails(space,n,bays);
     expect(n).toEqual(copy);
+    expect(out.nightstands?.[1].slice(2)).toEqual(copy.nightstands![1].slice(2));
     expect(out.nightstands?.[0].slice(2)).toEqual(copy.nightstands![0].slice(2));
     expect(space.X(out.nightstands![0][0])).toBeCloseTo(182.487,2);
     expect(out.panelTracks).toBeUndefined();
     expect(out.bedsideLights).toBeUndefined();
+  });
+  it("fits narrow backings beyond the glazing end using the matched bed",()=>{
+    const {space,n,bays,line}=example(),{P}=space;
+    bays[0].glass=space.span(line(186,440,286,440));
+    n.headboardBackings=[[P(186,325),P(186,368),P(183,368),P(183,325)]];
+    const out=guestDetails(space,n,bays);
+    expect(space.X(out.headboardBackings![0][2])).toBeCloseTo(182.487,2);
   });
   it('requires paired printed runners and keeps the neighbouring opening clear',()=>{
     const {space,n,bays,rails}=example();
