@@ -1,3 +1,5 @@
+import {withEnvelope} from './volume-envelope';
+import {readingCorner} from './volume-reading-corner';
 import {poolTerrace} from './volume-pool-terrace';
 import {wellAccess} from './volume-well-access';
 import {facadeJoints} from './volume-facade-joints';
@@ -473,9 +475,10 @@ export async function sheetGeometry(
       const base=partitionMemory(pixels,pools);
       const recovered=twinBays(pixels,base,sanitary);
       const joined=facadeJoints(pixels,sleepingTraces(pixels,recovered));
-      return poolTerrace(pixels,sanitary?wellAccess(pixels,joined):joined,analysis.lines);
+      const terrace=poolTerrace(pixels,sanitary?wellAccess(pixels,joined):joined,analysis.lines);
+      return sanitary?readingCorner(pixels,terrace):terrace;
     };
-    level={...finish(result.level,watch),quality:{report:result.report,review}};
+    level={...withEnvelope(finish(result.level,watch),analysis.lines,analysis.partial),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
     // pass. An explicit local assessment takes precedence for this page.
     if(review)study=()=>({sheet:pixels,rooms:accessRooms??rooms});
@@ -487,7 +490,7 @@ export async function sheetGeometry(
       const explicit=[...watch,...extra];
       const hints=automatic.filter(k=>!explicit.includes(k));
       const second=auditVolume(pixels,original,{accessRooms,watch:explicit,automatic:hints,lines:analysis.lines});
-      return {...finish(second.level,explicit),quality:{report:second.report,review:{...review,watch:explicit,automatic:hints}}};
+      return {...withEnvelope(finish(second.level,explicit),analysis.lines,analysis.partial),quality:{report:second.report,review:{...review,watch:explicit,automatic:hints}}};
     };
   }else{
     // A room-only fallback cannot vouch for a slab, facade or opening.

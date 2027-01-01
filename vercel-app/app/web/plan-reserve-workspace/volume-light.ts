@@ -403,7 +403,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   // The first edge faces the aisle. Keep the recessed base, illustrative
   // door leaves and hardware inside the measured footprint, even for a
   // tapered bay or a mirrored return. Only the plan outline is measured.
-  function wardrobe(points:Point[],kind:'wardrobes'|'nightstands'|'consoles'|'bayCabinets'|'benches'='wardrobes',tables:Point[][]=[],single=false,sharedTop=false){
+  function wardrobe(points:Point[],kind:'wardrobes'|'nightstands'|'consoles'|'bayCabinets'|'benches'='wardrobes',tables:Point[][]=[],single=false,sharedTop=false,writing=false){
     if(points.length!==4||!points.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y))||
        points.every(p=>p.x<0)||points.every(p=>p.x>width)||
        points.every(p=>p.y<0)||points.every(p=>p.y>height+rise))return;
@@ -510,7 +510,16 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
           plank(x+pad*.015,x+pad*.985,.109,.917,top+.001,top+.002,leather,leather);
         }
       };
-      if(cut){
+      if(writing){
+        // Drawer bank stops at the chair. Carry the work surface over
+        // the open knee space, with a thin end cheek at the return.
+        section(0,.775,.818);
+        plank(.775,1,.93,1,.13,.78,edge,oak);
+        plank(.981,1,.055,1,0,.79,edge,oak);
+        plank(.775,1,0,1,.773,.818,oak,material(blue?[202,219,241]:[225,211,188],'stone'));
+        plank(.807,.974,.088,.85,.818,.821,edge,leather);
+        if(fine)plank(.812,.969,.105,.832,.821,.824,leather,weave);
+      }else if(cut){
         // Leave the observed circular table recess open.
         section(0,cut.l,.708);section(cut.h,1,.708);
         plank(cut.l,cut.h,cut.depth,1,0,.71,oak,cap);
@@ -798,9 +807,9 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   const furniture=fittingRenderer({width,height,rise,sine,unit,blue,detail,panel,face,strip,quadAt,subQuad,serviceModule});
   const shower=showerRenderer({sine,unit,rise,blue,detail,quadAt,subQuad,face,panel});
-  const fitting=(kind:Parameters<typeof furniture>[0],q:Point[],floor?:Point[],backing?:[number,number],cabinet?:Point[],sharedFloor=false,basinSpan?:[number,number])=>{
+  const fitting=(kind:Parameters<typeof furniture>[0],q:Point[],floor?:Point[],backing?:[number,number],cabinet?:Point[],sharedFloor=false,basinSpan?:[number,number],padded=false)=>{
     if(q.length===4&&q.every(p=>Number.isFinite(p.x+p.y))){
-      if(loungeFitting(kind,q))return;
+      if(loungeFitting(kind,q,padded))return;
       if(kind==='bedStand')return bedside({ring:q.slice().reverse(),drawer:.5,span:1});
       if(kind==='wcBowl'||kind==='washBasin')return fixture(q,kind==='wcBowl'?'toilets':'basins');
       if(kind==='shower')return shower(q,floor,backing,sharedFloor);
@@ -1152,7 +1161,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         const shared=showFinishes&&q.kind==='shower'&&(f.rooms.some(r=>r.finish==='bath'&&
           q.ring.every(p=>insideRoom(p,r.finishPoints??r.points)))||
           !!f.wetZones?.some(z=>q.ring.every(p=>insideRoom(p,z))));
-        mesh.fitting(q.kind,q.ring.map(screen),q.showerFloor?.map(screen),q.showerBacking,q.cabinet?.map(screen),shared,q.basinSpan);
+        mesh.fitting(q.kind,q.ring.map(screen),q.showerFloor?.map(screen),q.showerBacking,q.cabinet?.map(screen),shared,q.basinSpan,q.poolCushion);
       }
       for(const {a,b,square} of f.posts)mesh.post(screen(a),screen(b),gauge*scale,square,cutaway?.12:1);
       // Louver spacing and elevation are illustrative. No transparent pane.
@@ -1194,7 +1203,9 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       const tables=f.tables.map(q=>q.map(screen));
       for(const kind of ['consoles','bayCabinets','benches'] as const)
         for(const [a,b,c,d] of f[kind]??[])mesh.wardrobe([d,c,b,a].map(screen),kind,tables,false,
-          kind==='consoles'&&f.consoles.some(q=>q[0]!==a&&[q[2],q[3]].some(p=>(p.x===c.x&&p.y===c.y)||(p.x===d.x&&p.y===d.y))));
+          kind==='consoles'&&f.consoles.some(q=>q[0]!==a&&[q[2],q[3]].some(p=>(p.x===c.x&&p.y===c.y)||(p.x===d.x&&p.y===d.y))),
+          kind==='consoles'&&f.deskLights?.some(lamp=>insideRoom(lamp[0],[a,b,c,d]))&&
+          f.chairs.some(q=>q.some(t=>insideRoom(t,[a,b,{x:2*c.x-b.x,y:2*c.y-b.y},{x:2*d.x-a.x,y:2*d.y-a.y}]))));
       for(const q of bedsides)mesh.bedside({...q,ring:q.ring.map(screen)});
       for(const q of f.serviceVoids??[])mesh.voidFloor(q.map(screen));
       for(const q of f.liftWells??[])mesh.lift(q.map(screen),cutaway,true);
@@ -1266,7 +1277,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const table of f.sideTables)mesh.roundTable(table.map(screen),false);
       for(const seat of f.loungers)mesh.lounger(seat.map(screen));
       for(const chair of f.chairs)mesh.patioPiece(chair.map(screen),true,f.slattedSeating);
-      for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);
+      for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false,false,!!fittings?.some(t=>t.poolCushion));
       for(const [i,table] of tables.entries())mesh.diningTable(table,f.squareTables?.some(q=>
         q.every((p,j)=>p.x===f.tables[i][j].x&&p.y===f.tables[i][j].y)));
       for(const {a,b,casement,deepReveal,glassDepth} of f.openings){

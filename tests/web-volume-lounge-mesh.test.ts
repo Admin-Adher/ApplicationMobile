@@ -96,3 +96,16 @@ describe('measured lounge furniture',()=>{
     expect(events.filter(s=>s==='stroke').length).toBeGreaterThan(5);
   });
 });
+
+it('fits padded terrace recliners and a stone insert within their plan symbols',()=>{
+  for(const mirror of [false,true]){
+    const a=scene(.72,.46,mirror),b=scene(-1.9,.8,mirror);
+    a.mesh.loungeFitting('deckChair',a.q,true);
+    b.mesh.patioPiece(b.q,false,false,true);
+    expect(a.peak().v).toBeGreaterThan(.7);
+    expect(a.peak().z).toBeCloseTo(.829,2);
+    expect(b.peak().z).toBeCloseTo(.448);
+    for(const {vertices} of [a,b])
+      expect(vertices.every(({u,v,z})=>u>=-1e-8&&v>=-1e-8&&u<=1+1e-8&&v<=1+1e-8&&z>=0&&z<1)).toBe(true);
+  }
+});

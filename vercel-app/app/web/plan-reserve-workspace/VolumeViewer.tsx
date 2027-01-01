@@ -1,5 +1,6 @@
 'use client';
 
+import {VolumeExterior} from './VolumeExterior';
 import {VolumeFittings,fittingLabel} from './VolumeFittings';
 import {VolumeCeilingMarks,CeilingMarkIcon} from './VolumeCeilingMarks';
 import {sheetPurposeNote,ceilingMarkLabel} from './volume-sheet-purpose';
@@ -555,6 +556,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
             })}
           </g>
         </svg>
+        {selectedSheet?.envelope&&!showInfo&&!inspection&&!drawing&&<VolumeExterior key={activeId} model={selectedSheet.envelope} lang={lang}/>}
         {canTrace && !fallback && <button type="button" className={css.trace} aria-pressed={drawing}
           onClick={()=>setInk(v=>!v)}>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
