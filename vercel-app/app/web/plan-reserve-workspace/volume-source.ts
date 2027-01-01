@@ -1,3 +1,4 @@
+import {pavilionRooms} from './volume-pavilion';
 import {guestRow} from './volume-guest-row';
 import {finishWings} from './volume-finish-wings';
 import {alignedJunctions} from './volume-aligned-junctions';
@@ -511,7 +512,7 @@ export async function sheetGeometry(
       const edge=exposedElbow(pixels,poolRim(pixels,longBedsides(pixels,livingReturns(pixels,wetRooms))));
       const perimeter=poolEnd(pixels,cutReturn(pixels,edge));
       const wings=finishWings(pixels,sharedBack(pixels,alignedJunctions(pixels,doubleFront(pixels,sanitary?recessedWing(pixels,perimeter):perimeter,analysis.lines))));
-      return guestRow(pixels,wings,sanitary);
+      return pavilionRooms(pixels,guestRow(pixels,wings,sanitary));
     };
     const finished=withEnvelope(finish(result.level,watch),analysis.lines,analysis.partial);
     const checked=finished.envelope?.kind==='garden'&&!review?.vote
