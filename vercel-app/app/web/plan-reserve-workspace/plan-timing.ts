@@ -1,4 +1,5 @@
 import {supabaseUrl} from '../../../lib/supabase-public-config';
+import { planPdfTransport } from '../../../lib/plan-pdf-transport';
 
 export function planTimingEnabled(environment: string | undefined, flag?: string | null) {
   return environment === 'preview' && flag === '1';
@@ -51,7 +52,9 @@ export async function readTimingPdf(uri: string, signal: AbortSignal) {
   const signatures = new URL(uri).searchParams.getAll('X-Amz-Signature');
   if (signatures.length !== 1 || !/^[a-f\d]{64}$/i.test(signatures[0])) throw Error('INPUT');
   const started = performance.now();
-  const file = await fetch(uri, {
+  const transport = planPdfTransport(uri);
+  const file = await fetch(transport?.url ?? uri, {
+    ...(transport ? {headers:transport.httpHeaders} : {}),
     signal, priority: 'high', credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', mode: 'cors',
   });
   try {
