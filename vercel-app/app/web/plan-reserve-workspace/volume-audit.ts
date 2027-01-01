@@ -1,3 +1,4 @@
+import {inkReturns} from './volume-ink-returns';
 import { recyclingStations } from './volume-recycling';
 import { recyclingFloor } from './volume-recycling-floor';
 import { dimensionFurniture } from './volume-dimension-furniture';
@@ -1284,6 +1285,20 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       if(after.flags.size<final.flags.size&&[...after.flags.keys()].every(id=>final.flags.has(id))){
         final.level=adjusted;
         final.flags=after.flags;
+      }
+    }
+    if(!watch.size&&!pockets){
+      const open=gaps.filter(e=>final.flags.has('wall/edge/'+key(e.a)));
+      const extra=inkReturns(sheet,final.level,open,access,occupied);
+      if(extra.length&&final.level.structuralWalls!.length+extra.length<=480){
+        const adjusted={...final.level,structuralWalls:[...final.level.structuralWalls!,...extra]};
+        const after=measure(adjusted,false);
+        const cleared=open.filter(e=>!after.flags.has('wall/edge/'+key(e.a)));
+        if(cleared.length===extra.length&&after.flags.size+cleared.length===final.flags.size&&
+          [...after.flags.keys()].every(id=>final.flags.has(id))){
+          final.level=adjusted;
+          final.flags=after.flags;
+        }
       }
     }
     const bend=bentReturn(sheet,final.level,gaps.filter(g=>final.flags.has('wall/edge/'+key(g.a))));

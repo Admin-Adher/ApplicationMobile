@@ -486,9 +486,21 @@ export function useVolumeSource(input:VolumeInput,launch?:VolumeLaunch) {
   const warning = provisional?t('Aperçu du PDF ouvert · Vérification des accès et des corrections…',
     'Preview of the open PDF · Checking access and edits…','Vista previa del PDF abierto · Comprobando acceso y cambios…'):!base ? undefined :
     secondary.loading ? t('Chargement du niveau adjacent…','Loading adjacent level…','Cargando la planta contigua…') :
-    other && levels.length < 2 && !secondary.loading ? t('Second niveau non vérifié ou mal aligné. Seul le niveau actif est affiché.',
-      'The second level could not be verified or aligned. Only the active level is shown.',
-      'No se ha podido verificar o alinear la segunda planta. Solo se muestra la planta activa.') :
+    other && levels.length < 2 && !secondary.loading ? !extra ? t('Lecture du plan adjacent non vérifiée. Seul le niveau actif est affiché.',
+      'Adjacent sheet not verified. Only the active level is shown.',
+      'No se ha verificado el plano contiguo. Solo se muestra la planta activa.') :
+      base.level.metersPerWidth && extra.level.metersPerWidth &&
+      Math.abs(base.level.metersPerWidth/extra.level.metersPerWidth-1)>.001 ?
+      t('Étalonnages incompatibles. Les niveaux restent séparés.',
+        'Incompatible calibrations. Levels remain separate.',
+        'Calibraciones incompatibles. Las plantas se mantienen separadas.') :
+      t('Repères communs insuffisants pour superposer les niveaux.',
+        'Insufficient common reference points to align levels.',
+        'No hay suficientes referencias comunes para alinear las plantas.') :
+    levels.length>1&&extra&&base.level.metersPerWidth&&extra.level.metersPerWidth&&
+      levels.every(l=>!l.metersPerWidth) ? t('Superposition visuelle par les axes. Étalonnages différents, sans valeur de métré.',
+        'Visual grid overlay only. Different calibrations. Do not use for measurements.',
+        'Superposición visual por ejes. Escalas de medición distintas. No usar para medir.') :
     base.uncertain || (levels.length > 1 && extra?.uncertain) ? t('Contours partiels ou à vérifier.',
       'Partial or unverified outlines.','Contornos parciales o por verificar.') : undefined;
   return {levels, provisional, loading:primary.loading&&!provisional, progress:primary.loading?progress:undefined, error, warning, retry:() => setAttempt((n:number) => n+1)};
