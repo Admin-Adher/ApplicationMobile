@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: d0dd236eab582cd38a25b09492903b2bfd048fd0
+          ref: 945522b7abbfdfc37cdb26929230ef53795e7c3d
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -35,7 +35,7 @@ jobs:
           mv ../checksums SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: cventis-browser-d0dd236e
+          name: cventis-browser-945522b7
           path: browser/
           retention-days: 1
           if-no-files-found: error
