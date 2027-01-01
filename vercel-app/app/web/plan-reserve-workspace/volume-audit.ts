@@ -82,7 +82,7 @@ export type VolumeIssue={
   status:'corrected'|'review'; count:number;
 };
 export type VolumeSite=Pick<VolumeIssue,'kind'|'status'>&{x:number;y:number};
-type Coverage={ink:number;edge:number;obstruction:number;overlap:number;width:number;height:number;walls:number;rooms:number;symbols:number;interior:number;secondPass:boolean};
+type Coverage={stairCuts?:number;ink:number;edge:number;obstruction:number;overlap:number;width:number;height:number;walls:number;rooms:number;symbols:number;interior:number;secondPass:boolean};
 export type VolumeReport={coverage?:Coverage;checked:number;repaired:number;remaining:number;issues:VolumeIssue[];sites?:VolumeSite[]};
 type Kind=VolumeIssue['kind'];
 const furniture=['beds','chairs','loungers','tables','coffeeTables','sofas','armchairs','lowTables','sideTables','rugs','baths','basins','toilets','bidets','serviceSinks','serviceCounters','serviceCabinets','insetCounters','bathSurrounds','caseworkLinings','headboardBackings','wardrobes','nightstands','consoles','bayCabinets','benches'] as const;
@@ -1438,7 +1438,11 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
         stairs.forEach((q,i)=>{
           const id='stairs/exterior/'+key(q[0]);
           before.flags.set(id,'stairs');
-          if(i%2)final.flags.set(id,'stairs');
+          if(i%2){
+            const partial=outside[Math.floor(i/2)].partial;
+            if(partial.cut)coverage.stairCuts=(coverage.stairCuts??0)+1;
+            else final.flags.set(id,'stairs');
+          }
           before.positions.set(id,center(q));
           before.checked++;
         });

@@ -157,6 +157,10 @@ export function VolumeReview({quality,lang,showing,toggle,retry,label}:{
     {report.issues.map(i=><div key={i.kind+i.status} data-status={i.status}>
       {names[lang][i.kind]} · {t.metrics[i.status==='review'?2:1]} ({i.count})
     </div>)}
+    {!!c?.stairCuts&&<small>{lang==='fr'
+      ?'Coupes d’escalier repérées sur le plan ('+c.stairCuts+'). Seules les marches entières visibles sont tracées.'
+      :lang==='es'?'Cortes de escalera identificados en el plano ('+c.stairCuts+'). Solo se dibujan los peldaños completos visibles.'
+      :'Stair breaks detected on the plan ('+c.stairCuts+'). Only fully visible steps are drawn.'}</small>}
     {toggle&&!!report.sites?.length&&<button type="button" aria-pressed={showing} onClick={toggle}>
       {showing?t.hide:t.locate} ({report.sites.length})
     </button>}

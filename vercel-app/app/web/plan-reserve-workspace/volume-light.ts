@@ -2,11 +2,15 @@ import {sideGlass} from './volume-side-glass';
 import {bridgeRails} from './volume-bridge-rails';
 import {flightView} from './volume-flight-view';
 import {landingGuard} from './volume-landing-guard';
+import {poolSurface} from './volume-pool-surface';
+import {liftCar} from './volume-lift-car';
+import {windowBand} from './volume-window-band';
+import {revealWindow} from './volume-reveal-window';
+import {readingLamp} from './volume-reading-lamp';
 import {loungeRenderer,paintRug} from './volume-lounge-mesh';
 import {worktopRenderer} from './volume-worktop-mesh';
 import {bedRenderer} from './volume-bed-linen';
 import {material,surfaceBasis} from './volume-furniture-materials';
-import {readingLamp} from './volume-reading-lamp';
 import {bedsideRenderer,bedsideUnits,bedsideRise} from './volume-bedside-mesh';
 import {paintFinishes} from './volume-floor-materials';
 import {defaultCeiling} from './volume-heights';
@@ -268,12 +272,12 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     face(top,lid,1,true);
   }
-  function post(a:Point,b:Point,gauge:number,square=false){
+  function post(a:Point,b:Point,gauge:number,square=false,to=1){
     // Only a measured square has two equal dimensions. Undo the tilt
     // on its printed edge before applying the same depth in plan.
     const span=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
-    if(!square||!(span>0&&span<=4*gauge))return strip(a,b,gauge*.93);
-    strip(a,b,span,0,1,blue?[212,224,246]:[227,224,218],blue?[226,237,254]:[197,193,184]);
+    if(!square||!(span>0&&span<=4*gauge))return strip(a,b,gauge*(to===1?.93:.72),0,to);
+    strip(a,b,span,0,to,blue?[212,224,246]:[227,224,218],blue?[226,237,254]:[197,193,184]);
   }
   function opening(a:Point,b:Point,gauge:number) {
     // Symbolic glazing only. Sill, head and mullion heights are illustrative.
@@ -299,12 +303,25 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   function jamb(a:Point,b:Point,gauge:number){
     strip(a,b,gauge*1.04,0,levels?.opening??.76,timber,timber);
   }
-  function doorway(a:Point,b:Point,gauge:number){
+  function doorway(a:Point,b:Point,gauge:number,closed=false,cutaway=false){
     const along=(f:number)=>({x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f});
     strip(a,b,gauge*.89,0,.012,timber,blue?[192,211,243]:[218,204,182]);
+    if(cutaway){
+      if(closed)strip(along(.075),along(.925),gauge*.34,.02,.12,[155,115,78],[210,177,139]);
+      return;
+    }
     for(const t of [0,1]){
       const inside=t===0?.08:.92;
       jamb(along(t),along(inside),gauge);
+    }
+    // A verified swing receives a visible closed leaf. Its hinge side
+    // and opening angle are left unspecified unless separately detected.
+    if(closed){
+    const top=levels?.opening??.76;
+    const wood:RGB=blue?[141,167,202]:[155,115,78];
+    const edge:RGB=blue?[192,211,238]:[210,177,139];
+    strip(along(.075),along(.925),gauge*.34,.02,top,wood,edge);
+    strip(along(.075),along(.925),gauge*.39,top*.96,top,edge,edge);
     }
     lintel(a,b,gauge);
   }
@@ -380,13 +397,13 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   const {serviceModule,recyclingUnit}=serviceRenderer({width,height,rise,sine,unit,blue,detail,panel,strip,quadAt,subQuad,face});
   function wallPanel(points:Point[]){panel(points,0,1,white,crown);}
   function backing(points:Point[]){
-    panel(points,levels?.headboardBase??0,levels?.headboard??.32,
+    panel(points,levels?.headboardBase??0,levels?.headboard??.32*Math.min(1,nominalRise/rise),
       material(blue?[187,202,233]:[175,151,126],'fabric'),material(blue?[208,220,246]:[204,180,158],'wood'));
   }
   // The first edge faces the aisle. Keep the recessed base, illustrative
   // door leaves and hardware inside the measured footprint, even for a
   // tapered bay or a mirrored return. Only the plan outline is measured.
-  function wardrobe(points:Point[],kind:'wardrobes'|'nightstands'|'consoles'|'bayCabinets'|'benches'='wardrobes',tables:Point[][]=[],single=false){
+  function wardrobe(points:Point[],kind:'wardrobes'|'nightstands'|'consoles'|'bayCabinets'|'benches'='wardrobes',tables:Point[][]=[],single=false,sharedTop=false){
     if(points.length!==4||!points.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y))||
        points.every(p=>p.x<0)||points.every(p=>p.x>width)||
        points.every(p=>p.y<0)||points.every(p=>p.y>height+rise))return;
@@ -485,7 +502,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
         }
         plank(lo,hi,.025,1,top-.044,top-.033,pull,gilded);
         const stoneTop=material(blue?[202,219,241]:[225,211,188],'stone');
-        plank(lo,hi,0,1,top-.032,top,n<=2?oak:stoneTop,n<=2?cap:stoneTop);
+        plank(lo,hi,0,1,top-.032,top,n<=2&&!sharedTop?oak:stoneTop,n<=2&&!sharedTop?cap:stoneTop);
         if(fine&&cut&&span*run>depth*1.32){
           const pad=Math.min(span*.75,.90*depth/run);
           const x=lo+(span-pad)*.5;
@@ -504,6 +521,12 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     plank(0,1,.095,1,.048,.81,oak,edge);
     plank(.006,.994,.081,.099,.048,.805,edge,edge);
     plank(0,1,.077,1,.805,.82,oak,cap);
+    // Edge banding shows the joint between touching units without a slot.
+    if(fine){
+      const lip=Math.min(.009,.8/run);
+      plank(0,lip,.077,1,.818,.8202,oak,oak);
+      plank(1-lip,1,.077,1,.818,.8202,oak,oak);
+    }
     for(let i=0;i<count;i++){
       const left=(i+.016)/count,right=(i+.984)/count;
       plank(left,right,.033,.086,.055,.807,oak,cap,i%2?.985:1.02);
@@ -732,7 +755,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     // All interpolations stay in the local frame even after a camera orbit.
     const metal:RGB=blue?[49,78,125]:[78,75,69];
     const glint:RGB=blue?[141,167,197]:[189,169,137];
-    captureRail=true;
+    captureRail=folded;
     const railHeight=folded?.30*Math.min(1,full):Math.min(.32*unit,.36*full), gauge=Math.min(width*.043,depth*.17);
     for(const side of [.052,.948]){
       const start=at(a,b,side),end=at(d,c,side);
@@ -775,7 +798,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   const furniture=fittingRenderer({width,height,rise,sine,unit,blue,detail,panel,face,strip,quadAt,subQuad,serviceModule});
   const shower=showerRenderer({sine,unit,rise,blue,detail,quadAt,subQuad,face,panel});
-  const fitting=(kind:Parameters<typeof furniture>[0],q:Point[],floor?:Point[],backing?:[number,number],cabinet?:Point[],sharedFloor=false)=>{
+  const fitting=(kind:Parameters<typeof furniture>[0],q:Point[],floor?:Point[],backing?:[number,number],cabinet?:Point[],sharedFloor=false,basinSpan?:[number,number])=>{
     if(q.length===4&&q.every(p=>Number.isFinite(p.x+p.y))){
       if(loungeFitting(kind,q))return;
       if(kind==='bedStand')return bedside({ring:q.slice().reverse(),drawer:.5,span:1});
@@ -784,11 +807,11 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(kind==='closetBay')return wardrobe([q[2],q[3],q[0],q[1]],'wardrobes',[],true);
       if(kind==='bidetBowl')return fixture(q,'bidets');
       if(kind==='bathTub')return fixture(q,'baths',{u:.86,v:.72},false,false,true);
-      if(kind==='vanityDouble'||kind==='vanitySingle'||kind==='vanityRight')return fittedVanity(q,kind,cabinet);
+      if(kind==='vanityDouble'||kind==='vanitySingle'||kind==='vanityRight')return fittedVanity(q,kind,cabinet,basinSpan);
     }
     return furniture(kind,q);
   };
-  return {depth,railPixels,tableLamp:(q:Point[],desk=false)=>readingLamp(q,panel,desk ? .818*.32 : bedsideRise({rise,nominalRise,elevation:profile})/rise,blue,detail),voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),platform,strip,bedside,serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
+  return {depth,railPixels,platform,strip,bedside,lift:(q:Point[],cut:boolean,empty=false)=>liftCar(q,cut,panel,empty),casement:(a:Point,b:Point,gauge:number,cut:boolean,deep:boolean)=>revealWindow(a,b,gauge,sine,cut,blue,deep,strip),voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),tableLamp:(q:Point[],desk=false)=>readingLamp(q,panel,desk ? .818*.32 : bedsideRise({rise,nominalRise,elevation:profile})/rise,blue,detail),serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -1019,7 +1042,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     // A restrained finish distinguishes the measured outdoor side of
     // a threshold. The colour and the parapet height are illustrative.
     // Exterior paving shares only this finish. The walk remains level and open.
-    for(const deck of [...f.decks,...f.walkways??[]]){
+    for(const deck of [...f.decks,...(showFinishes?[]:f.walkways??[])]){
       const [a,b]=deck;
       const finish=ctx.createLinearGradient(a.x,a.y,b.x,b.y);
       finish.addColorStop(0,blue?'#c2d5ee':'#d7c6b3');
@@ -1029,6 +1052,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       ctx.fill(rings([deck]));
     }
     // A flat rug follows the slab, beneath contact shadows and furniture.
+    if(f.terracePools?.length)poolSurface(ctx,f,blue,moving);
     for(const rug of f.rugs)paintRug(ctx,rug,blue,!moving);
     if(f.active && focus){
       const selected=f.rooms.find(r=>r.id===focus);
@@ -1128,11 +1152,27 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         const shared=showFinishes&&q.kind==='shower'&&(f.rooms.some(r=>r.finish==='bath'&&
           q.ring.every(p=>insideRoom(p,r.finishPoints??r.points)))||
           !!f.wetZones?.some(z=>q.ring.every(p=>insideRoom(p,z))));
-        mesh.fitting(q.kind,q.ring.map(screen),q.showerFloor?.map(screen),q.showerBacking,q.cabinet?.map(screen),shared);
+        mesh.fitting(q.kind,q.ring.map(screen),q.showerFloor?.map(screen),q.showerBacking,q.cabinet?.map(screen),shared,q.basinSpan);
       }
-      if(!cutaway)for(const {a,b,square} of f.posts)mesh.post(screen(a),screen(b),gauge*scale,square);
-      if(cutaway)for(const {a,b} of [...f.sliders,...f.posts])mesh.strip(screen(a),screen(b),gauge*scale*.72,0,.12);
-      else for(const {a,b,panels} of f.sliders)mesh.slider(screen(a),screen(b),gauge*scale,panels);
+      for(const {a,b,square} of f.posts)mesh.post(screen(a),screen(b),gauge*scale,square,cutaway?.12:1);
+      // Louver spacing and elevation are illustrative. No transparent pane.
+      for(const q of f.ventGrilles??[]){
+        const [a,b,,d]=q.map(screen),depth=Math.hypot(d.x-a.x,d.y-a.y);
+        mesh.strip(a,b,depth,0,cutaway?.105:1,[73,83,86],[78,88,91]);
+        for(let i=0;i<(cutaway?2:11);i++){
+          const z=.03+i*(cutaway?.044:.084);
+          mesh.strip(a,b,depth*1.04,z,z+.034,[137,148,149],[173,183,184]);
+        }
+      }
+      // A measured slider and its solid return share both faces at every zoom.
+      for(const {a,b,panels,gauge:measured,frameCut} of f.sliders){
+        const thickness=measured?Math.max(.75,measured*scale):gauge*scale*(cutaway?.72:1);
+        if(cutaway&&frameCut){
+          mesh.strip(screen(a),screen(b),thickness,0,.04,[133,146,153],[201,214,220]);
+          mesh.strip(screen(a),screen(b),thickness*.29,.04,.055,[133,146,153],[114,135,145]);
+        }else if(cutaway)mesh.strip(screen(a),screen(b),thickness,0,.12);
+        else mesh.slider(screen(a),screen(b),thickness,panels);
+      }
       for(const {a,b} of f.thresholds)mesh.strip(screen(a),screen(b),gauge*scale,0,.022,[207,206,205],[222,221,219]);
       for(const [i,stair] of f.stairs.entries()){
         const run=f.stairRuns[i];
@@ -1149,15 +1189,18 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         }else mesh.stair(stair.map(screen),run.steps,run.ascent,factor);
       }
       for(const q of f.wardrobes??[])mesh.wardrobe(q.map(screen));
-      for(const q of f.bedsideLights??[])mesh.tableLamp(q.map(screen));
-      for(const q of f.deskLights??[])mesh.tableLamp(q.map(screen),true);
-      for(const q of f.serviceVoids??[])mesh.voidFloor(q.map(screen));
       // Cabinet detectors store the back first. The mesh models the
       // front first, including its pull and the toe recess underneath.
       const tables=f.tables.map(q=>q.map(screen));
       for(const kind of ['consoles','bayCabinets','benches'] as const)
-        for(const [a,b,c,d] of f[kind]??[])mesh.wardrobe([d,c,b,a].map(screen),kind,tables);
+        for(const [a,b,c,d] of f[kind]??[])mesh.wardrobe([d,c,b,a].map(screen),kind,tables,false,
+          kind==='consoles'&&f.consoles.some(q=>q[0]!==a&&[q[2],q[3]].some(p=>(p.x===c.x&&p.y===c.y)||(p.x===d.x&&p.y===d.y))));
       for(const q of bedsides)mesh.bedside({...q,ring:q.ring.map(screen)});
+      for(const q of f.serviceVoids??[])mesh.voidFloor(q.map(screen));
+      for(const q of f.liftWells??[])mesh.lift(q.map(screen),cutaway,true);
+      for(const q of f.liftCars??[])mesh.lift(q.map(screen),cutaway);
+      for(const q of f.deskLights??[])mesh.tableLamp(q.map(screen),true);
+      for(const q of f.bedsideLights??[])mesh.tableLamp(q.map(screen));
       for(const q of f.bathSurrounds??[])mesh.bathDeck(q.map(screen));
       for(const q of vanities){
         const fitted=f.insetCounters.includes(q);
@@ -1226,8 +1269,12 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);
       for(const [i,table] of tables.entries())mesh.diningTable(table,f.squareTables?.some(q=>
         q.every((p,j)=>p.x===f.tables[i][j].x&&p.y===f.tables[i][j].y)));
-      for(const {a,b,glassDepth} of f.openings){
+      for(const {a,b,casement,deepReveal,glassDepth} of f.openings){
         if(glassDepth)sideGlass(screen(a),screen(b),glassDepth*scale,Math.sin(f.tilt),cutaway,blue,mesh.strip);
+        else if(casement){
+          const band=windowBand(a,b,f.walls,f.tilt,gauge);
+          mesh.casement(screen(band.a),screen(band.b),band.depth*scale,cutaway,!!deepReveal);
+        }
         else if(!cutaway)mesh.opening(screen(a),screen(b),gauge*scale);
       }
       const cap=wallEnds([...f.doors,...f.passages,...f.halls,...f.sideAccess,...f.suiteAccess,...f.slidingAccess,
@@ -1241,7 +1288,10 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         mesh.jamb(screen(a),screen(b),gauge*scale);
         mesh.lintel(screen(a),screen(b),gauge*scale);
       }
-      if(!cutaway)for(const {a,b} of [...f.doors,...f.passages])mesh.doorway(screen(a),screen(b),gauge*scale);
+      for(const {a,b,gauge:measured} of [...f.doors,...f.passages]){
+        if(f.swingPairs.some(q=>(q.a.x===a.x&&q.a.y===a.y&&q.b.x===b.x&&q.b.y===b.y)||(q.b.x===a.x&&q.b.y===a.y&&q.a.x===b.x&&q.a.y===b.y)))continue;
+        mesh.doorway(screen(a),screen(b),measured?Math.max(.75,measured*scale):gauge*scale,true,cutaway);
+      }
       mesh.finish();
       if(assembled&&scene.length>1&&(incoming.length||mesh.railPixels.length)){
         railCarry=bridgeRails(incoming,mesh,pixels.data,light.width,x0,y0,

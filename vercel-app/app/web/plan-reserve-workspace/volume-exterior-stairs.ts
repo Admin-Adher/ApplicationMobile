@@ -114,6 +114,33 @@ export function outsideRuns(sheet:SheetPixels,lines:PlanAnalysis['lines'],rings:
   }
 
   type Part=NonNullable<ReturnType<typeof start>>;
+  // Examine the symbol *past* the last complete tread, in flight coordinates.
+  // A diagonal break has two separated arms and a central reversal. One
+  // flank carries a clipped riser, while the other has no continuing steps.
+  // A plain diagonal, a cropped scan or a run of full risers stays uncertain.
+  function printedBreak({bottom,angle,half,pitch}:Part){
+    const sample=(t:number,d:number)=>{
+      const p=offset(bottom,angle,t*pitch,d*half);
+      return gray(p.x,p.y);
+    };
+    if([3,-1].some(t=>[-1,1].some(d=>{
+      const p=offset(bottom,angle,t*pitch,d*half);
+      return p.x<1||p.x>=w-1||p.y<1||p.y>=h-1;
+    })))return false;
+    const dark=(t:number,d:number)=>Math.min(...[-.12,0,.12].map(a=>sample(t+a,d)))<164;
+    for(const direction of [1,-1]){
+      const hits=(xs:number[],test:(d:number)=>boolean)=>xs.filter(d=>test(direction*d)).length;
+      const arm=[.33,.42,.51,.6,.69,.78];
+      const core=[.055,.085,.115,.145];
+      const diagonal=(d:number)=>dark(1+direction*d,d);
+      if(hits(arm,diagonal)<5||hits(arm.map(x=>-x),diagonal)<5)continue;
+      if(hits(arm,d=>dark(1,d))<5||hits(arm,d=>dark(1,-d))>1)continue;
+      if(hits(core,d=>dark(.57,d))<2||hits(core,d=>dark(1.36,-d))<2)continue;
+      if(hits(arm,d=>sample(1.5,-d)>195)<5||hits(arm,d=>sample(2.5,d)>195)<5)continue;
+      return true;
+    }
+    return false;
+  }
   // Look for both printed edges of a walkway joining different slab
   // rings. Retain the actual stair angle and leave every slab unchanged.
   const outline=rings.map(r=>r.map(p=>({x:p.x*w/100,y:p.y*h/100})));
@@ -195,7 +222,12 @@ export function outsideRuns(sheet:SheetPixels,lines:PlanAnalysis['lines'],rings:
     offset(run.top,run.angle,0,run.half),offset(run.bottom,run.angle,0,run.half),offset(run.bottom,run.angle,0,-run.half)]);
   function pair(p:typeof drops[number]){
     const q=rises.slice().sort((a,b)=>dist(p,a)-dist(p,b))[0];
-    const f=start(p),s=start(q);
+    const f=start(p),rise=start(q);
+    if(!rise)return;
+    // At higher contrast the clipped riser and the zigzag can merge
+    // into an apparent extra tread. Retest from the previous full edge.
+    const shorter={...rise,steps:rise.steps-1,bottom:offset(rise.bottom,rise.angle,-rise.pitch)};
+    const s=rise.steps>6&&!printedBreak(rise)&&printedBreak(shorter)?shorter:rise;
     if(!f||!s||dist(p,q)<3*f.half||dist(p,q)>12*f.half)return;
     const lower=next(f);
     if(!lower||[lower,s].some(r=>Math.abs(r.pitch-f.pitch)>.085*f.pitch||Math.abs(r.half-f.half)>f.half*.25)||
@@ -207,7 +239,7 @@ export function outsideRuns(sheet:SheetPixels,lines:PlanAnalysis['lines'],rings:
     const upper=corners(f),tail=corners(lower);
     return {q,links:landing.links,bridge:normalized(landing.bridge),whole:{poly:upper,steps:f.steps+lower.steps,
       tail,lowerSteps:lower.steps,entry:normalized(landing.entry)},
-      partial:{poly:corners(s),steps:s.steps,entry:normalized(landing.exit)}};
+      partial:{poly:corners(s),cut:printedBreak(s),steps:s.steps,entry:normalized(landing.exit)}};
   }
   // Opposing notation must identify independent wells with compatible
   // floor-to-floor counts. Never fill in treads above a break line.

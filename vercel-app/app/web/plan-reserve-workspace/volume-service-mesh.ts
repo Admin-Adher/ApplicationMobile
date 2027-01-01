@@ -1,6 +1,7 @@
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { ProjectedFloor } from './volume-geometry';
 import {material} from './volume-furniture-materials';
+import {washer} from './volume-washer';
 
 type Fitting=NonNullable<ProjectedFloor['fittings']>[number];
 type RGB=[number,number,number];
@@ -300,6 +301,7 @@ export function fittingRenderer(tools:Tools){
     if(kind==='conveyor')return conveyor(q);
     const w=distance(q[0],q[1],sine),h=distance(q[0],q[3],sine),g=Math.min(w,h);
     if(!(g>.01)||Math.abs((q[1].x-q[0].x)*(q[3].y-q[0].y)-(q[3].x-q[0].x)*(q[1].y-q[0].y))<.01)return;
+    if(kind==='washer')return washer(q,tools);
     if(kind==='machine'||kind==='rack')return serviceModule(q,kind==='rack');
     // Keep the front along the measured bottom edge. Only an elongated
     // press or drain can swap axes, and only in the untilted drawing.
