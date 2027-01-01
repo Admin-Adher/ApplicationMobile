@@ -73,3 +73,22 @@ it('restores a lower entrance and two separate compartments only with three swin
   const conflict={...pair,doors:[line([242,275,259,275])]};
   expect(doubleFront(sheet,conflict).doors).toBe(conflict.doors);
 });
+
+it('separates the outside rim from the two tracks only with both jambs and rails',()=>{
+  const {sheet,level}=sample();
+  const draw=(x:number,y:number,r:number,b:number)=>{
+    for(let i=0;i<=600;i++){
+      const u=Math.floor(x+(r-x)*i/600),v=Math.floor(y+(b-y)*i/600);
+      sheet.pixels[550+u+(500+v)*1100]=0xff000000;
+    }
+  };
+  draw(0,-7,275,-7);draw(278,-18,278,-5);draw(0,7,177,7);draw(186,2,275,2);
+  expect(doubleFront(sheet,level).rails).toBeUndefined();
+  draw(286,-16,286,-5);
+  const fixed=doubleFront(sheet,level);
+  expect(fixed.rails?.filter(r=>r.lip)).toHaveLength(5);
+  expect(fixed.sliders?.map(x=>x.stagger)).toEqual([1,-1]);
+  expect(fixed.roofPatches).toBeUndefined();
+  expect(fixed.roofOutlets).toBeUndefined();
+  expect(doubleFront(sheet,fixed)).toBe(fixed);
+});

@@ -644,6 +644,14 @@ export function VolumeViewer({entryView,cameraOwner,levels,activeId,selectedPinI
               return next;
             })}/>}
           <span>{t.estimated} {partial && t.partial+'.'}</span>
+          {details && !drawing && !fallback && scene.some(f=>f.sliders.some(s=>s.stagger)) &&
+            <span>{lang==='fr'?'Le bord devant les baies est tracé au sol. Sa hauteur reste à vérifier en coupe.'
+              :lang==='es'?'El borde frente a los ventanales se muestra en el suelo. Comprueba su altura en sección.'
+              :'The edge outside the sliding doors is shown in plan. Verify its height in section.'}</span>}
+          {details && !drawing && !fallback && scene.some(f=>f.roofOutlets?.length) &&
+            <span>{lang==='fr'?'Le cercle sur la surface grisée indique une évacuation pluviale probable.'
+              :lang==='es'?'El círculo en la superficie gris indica un posible desagüe pluvial.'
+              :'The circle on the grey surface indicates a possible rainwater outlet.'}</span>}
           {details && !drawing && !fallback && scene.some(f=>f.roofPatches?.length) && <span>{lang==='fr'?'Les zones grisées en pente suggèrent des toitures en retrait. Hauteur de rive et accès à vérifier en coupe.'
             :lang==='es'?'Las zonas grises con pendiente sugieren cubiertas retranqueadas. Verifica la altura del borde y el acceso en sección.'
             :'Sloped grey areas suggest setback roofs. Check edge heights and access in section.'}</span>}

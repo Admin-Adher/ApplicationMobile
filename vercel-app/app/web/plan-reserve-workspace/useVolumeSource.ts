@@ -1,5 +1,6 @@
 'use client';
 
+import {sheetLifetime,sheetVisibility} from './volume-lifetime';
 import { useEffect, useMemo, useState, useRef } from 'react';
 import {afterPdfPaint,assertJointSheet,launchVolume,type VolumeLaunch,type VolumeRequest} from './volume-launch';
 import {loadPdfJs} from './pdfjs-client';
@@ -351,6 +352,8 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
       document.removeEventListener('visibilitychange',hide);
     };
   },[memo,userId]);
+  const cycle=useMemo(()=>Symbol(),[ticket]);
+  const [wake,reopen]=useState<{cycle:symbol}>();
   const [last,setLast] = useState<Receipt>();
   const [local,setLocal]=useState<{ticket:Ticket;preview:SheetGeometry}>();
   const mounted=useRef(input.mountedPdf);
@@ -362,10 +365,12 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
   useEffect(() => {
     setLast(undefined);setLocal(undefined);
     if (!ticket) return;
+    const returning=wake?.cycle===cycle;
+    const started=Date.now();
     const control = new AbortController();
     const {signal} = control;
     const draft=new AbortController();
-    const paint=!extra&&!ticket.pilotUrl?afterPdfPaint<NonNullable<VolumeInput['mountedPdf']>>(memo?.has()?1150:400,read=>{
+    const paint=!returning&&!extra&&!ticket.pilotUrl?afterPdfPaint<NonNullable<VolumeInput['mountedPdf']>>(memo?.has()?1150:400,read=>{
       if(signal.aborted||draft.signal.aborted)return;
       void mountedVolume(ticket,read,draft.signal).then(preview=>{
         if(preview&&!signal.aborted&&!draft.signal.aborted)setLocal({ticket,preview});
@@ -375,27 +380,38 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
     paint?.update(mounted.current);
     const stopDraft=()=>{paint?.cancel();draft.abort();};
     signal.addEventListener('abort',stopDraft,{once:true});
+    const visible=sheetVisibility(()=>{
+      memo?.clear();control.abort();setLocal(undefined);setLast(undefined);
+    },()=>reopen({cycle}));
     const deny = () => {
-      if (signal.aborted) return;
+      visible.close();
+      setLocal(undefined);
       memo?.clear();control.abort();
       setLast({ticket,error:'FORBIDDEN'});
     };
-    const hide = () => { if (document.hidden) deny(); };
+    const suspend=()=>{if(ticket.pilotUrl)deny();else visible.hide();};
+    const hide=()=>{if(document.hidden)suspend();else visible.show();};
     const {data:{subscription}} = supabaseBrowser.auth.onAuthStateChange((event,session) => {
       if (event === 'SIGNED_OUT' || event === 'USER_UPDATED' || event === 'PASSWORD_RECOVERY' ||
           !session || session.user.id !== userId || session.user.is_anonymous) deny();
     });
-    window.addEventListener('pagehide',deny);
+    window.addEventListener('pagehide',suspend);
+    window.addEventListener('pageshow',hide);
     document.addEventListener('visibilitychange',hide);
     const expires = setTimeout(deny,180_000);
+    signal.addEventListener('abort',()=>clearTimeout(expires),{once:true});
+    let listeners:AbortController|undefined;
+    const fail=(e:unknown)=>{
+      if(signal.aborted)return;
+      visible.close();control.abort();memo?.clear();setLocal(undefined);
+      const error=e instanceof Error?('code' in e&&e.code==='READ_TIMEOUT'?'TIMEOUT':e.message):'UNAVAILABLE';
+      setLast({ticket,error});
+    };
     hide();
-    queueMicrotask(() => {
-      if (signal.aborted) return;
-      void readVolumeSheet(ticket,signal,phase=>{
-        if(phase==='reading'||phase==='geometry')stopDraft();
-        if(!signal.aborted)setLast({ticket,phase});
-      },memo,attempt===0?launch:undefined).then(({initialMask,initialHeights,initialShapes,...result}) => {
-        stopDraft();
+    const display=({initialMask,initialHeights,initialShapes,...result}:Awaited<ReturnType<typeof readVolumeSheet>>)=>{
+        listeners?.abort();
+        listeners=new AbortController();
+        const signal=AbortSignal.any([control.signal,listeners.signal]);
         if(signal.aborted)return;
         setLocal(undefined);setLast({ticket,result});
         const review=result.level.quality?.review;
@@ -441,23 +457,36 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
             if(!signal.aborted)study?.(checked);
           }).catch(()=>{ /* The standalone 3D view remains usable offline. */ });
         }
-      }).catch(e => {
+    };
+    queueMicrotask(() => {
+      if (signal.aborted) return;
+      void readVolumeSheet(ticket,signal,phase=>{
+        if(phase==='reading'||phase==='geometry')stopDraft();
+        if(!signal.aborted)setLast({ticket,phase});
+      },memo,!returning&&attempt===0?launch:undefined).then(result=>{
         stopDraft();
-        if (!signal.aborted){
-          const error=e instanceof Error?('code' in e&&e.code==='READ_TIMEOUT'?'TIMEOUT':e.message):'UNAVAILABLE';
-          memo?.clear();setLocal(undefined);setLast({ticket,error});
-        }
-      });
+        if(signal.aborted)return;
+        if(Date.now()>=started+180_000)throw Error('TIMEOUT');
+        display(result);
+        if(ticket.pilotUrl||!result.assetId)return;
+        clearTimeout(expires);
+        sheetLifetime(signal,async scope=>{
+          const fresh=await readVolumeSheet(ticket,scope);
+          if(fresh.assetId!==result.assetId)throw Error('FORBIDDEN');
+          return ()=>display(fresh);
+        },fail,started);
+      }).catch(fail);
     });
     return () => {
       paintReady.current=undefined;
       clearTimeout(expires);
       control.abort();
       subscription.unsubscribe();
-      window.removeEventListener('pagehide',deny);
+      visible.close();window.removeEventListener('pagehide',suspend);
+      window.removeEventListener('pageshow',hide);
       document.removeEventListener('visibilitychange',hide);
     };
-  },[ticket,userId,extra,memo,launch,attempt]);
+  },[ticket,userId,extra,memo,launch,attempt,cycle,wake]);
   if (!ticket) return {loading:false,error:enabled ? 'FORBIDDEN' : undefined};
   if (last?.ticket !== ticket) return {loading:true};
   if (last.phase) return {loading:true,phase:last.phase,preview:local?.ticket===ticket?local.preview:undefined};
