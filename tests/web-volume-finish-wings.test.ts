@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {finishWings} from '../vercel-app/app/web/plan-reserve-workspace/volume-finish-wings';
+import {finishWings,registerLanding} from '../vercel-app/app/web/plan-reserve-workspace/volume-finish-wings';
 import {fixtureFinishes} from '../vercel-app/app/web/plan-reserve-workspace/volume-fixture-finishes';
 import type {VolumeLevel} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
 import {sideGlass} from '../vercel-app/app/web/plan-reserve-workspace/volume-side-glass';
@@ -97,5 +97,70 @@ describe('Bridge at a recessed threshold',()=>{
     expect(finishWings(sheet,level).stairRuns![0].exterior!.bridge).toBe(bridge);
     level.structuralWalls!.pop();
     expect(finishWings(sheet,level).stairRuns![0].exterior!.bridge).toBe(bridge);
+  });
+});
+
+function bridgeSample(){
+  const pixels=new Uint32Array(1000000).fill(0xffffffff);
+  const p=(x:number,y:number)=>({x:x/10,y:y/10});
+  const rect=(l:number,t:number,r:number,b:number)=>[p(l,t),p(r,t),p(r,b),p(l,b)];
+  const level:VolumeLevel={id:'x',width:1000,height:1000,label:'',rooms:[],pins:[],
+    footprints:[rect(100,100,300,450),[p(470,400),p(470,258),p(472,249),p(472,245),p(470,222),
+      p(470,202),p(470,120),p(600,120),p(600,400)]],walkways:[rect(204,209,300,251)],
+    wingFloors:[{outline:rect(100,100,300,450),patches:[{points:rect(202,208,296,252),finish:'living',localGrid:true,printed:true}]}],
+    measuredFloors:{outline:rect(470,120,600,400),patches:[{points:rect(481,209,555,251),finish:'living',printed:true,localGrid:true}]},
+    doors:[{a:p(493,215),b:p(493,245)}],stairs:[rect(320,270,346,354),rect(420,285,446,321)],
+    stairRuns:[{arrival:true,inferred:true,ascent:-1,steps:24,exterior:{entry:rect(320,260,346,270),
+      bridge:[p(300,260),p(470,260),p(470,200),p(300,200)],lowerSteps:10,tail:rect(319,380,345,440)}},
+      {inferred:true,ascent:1,steps:6,exterior:{entry:rect(420,260,446,285),visibleFraction:.25}}]};
+  return {sheet:{width:1000,height:1000,pixels},level,rect,p};
+}
+
+describe('paired stair landing',()=>{
+  it('shares slab vertices and extends both floor grids without changing unsupported flights',()=>{
+    const {sheet,level,p,rect}=bridgeSample(),before=structuredClone(level);
+    const out=registerLanding(sheet,level);
+    expect(out.footprints![1].slice(1,3)).toEqual([p(470,260),p(470,200)]);
+    expect(out.wingFloors![0].patches[0].points).toEqual(rect(202,208,300,252));
+    expect(out.measuredFloors!.patches[0].points).toEqual(rect(470,209,555,251));
+    expect(out.stairs).toEqual(level.stairs);
+    expect(out.stairRuns).toEqual(level.stairRuns);
+    expect(out.doors).toEqual(level.doors);
+    expect(level).toEqual(before);
+    expect(registerLanding(sheet,out)).toBe(out);
+  });
+  it('retains uncertain recesses, disconnected stairs and missing or ambiguous entrances',()=>{
+    const {sheet,level,p}=bridgeSample();
+    for(const apply of [
+      (n:VolumeLevel)=>{n.doors=[]},
+      (n:VolumeLevel)=>{n.doors!.push(n.doors![0])},
+      (n:VolumeLevel)=>{n.footprints![1][2]=p(474,249)},
+      (n:VolumeLevel)=>{n.stairRuns![1].exterior!.entry[0]=p(420,263)},
+      (n:VolumeLevel)=>{n.wingFloors=[]}
+    ]){
+      const other=structuredClone(level);apply(other);
+      expect(registerLanding(sheet,other)).toBe(other);
+    }
+  });
+  it('requires both axis and tread evidence and reconnects the revised first riser',()=>{
+    const {sheet,level}=bridgeSample();
+    function draw(withTreads:boolean){
+      for(let y=268;y<=355;y++)for(let x=315;x<350;x++){
+        const s=x+.5-333+.03*(y+.5-270),t=y+.5-270-.03*(x+.5-333);
+        if(t<-.5||t>84.5||Math.abs(s)>13)continue;
+        const axis=Math.abs(s),row=Math.abs(t-6*Math.round(t/6));
+        const gray=Math.min(255,Math.round(255*Math.min(axis,withTreads?row:1)));
+        sheet.pixels[y*1000+x]=0xff000000+gray*0x010101;
+      }
+    }
+    draw(false);
+    expect(registerLanding(sheet,level).stairs).toEqual(level.stairs);
+    draw(true);
+    const out=registerLanding(sheet,level),q=out.stairs![0],entry=out.stairRuns![0].exterior!.entry;
+    expect(q[0].x-q[3].x).toBeGreaterThan(.13);
+    expect(entry.slice(2)).toEqual([q[1],q[0]]);
+    expect(entry[0].y).toBeCloseTo(26,8);
+    expect(entry[1].y).toBeCloseTo(26,8);
+    expect(out.stairRuns![1]).toEqual(level.stairRuns![1]);
   });
 });
