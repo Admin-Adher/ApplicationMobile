@@ -1,5 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import type {VolumeLevel} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
+import {prepareVolumes,projectVolumes} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
 import {livingReturns} from '../vercel-app/app/web/plan-reserve-workspace/volume-living-returns';
 
 function fixture(angle:number,skip=''){
@@ -19,6 +20,13 @@ function fixture(angle:number,skip=''){
   const bands=[[0,-77,0,-10],[0,-10,14,-10],[11,-63,11,-52],[-3,41,-3,79],[8,42,8,79],[-1,40,10,40],
     [-1,80.2,10,80.2],[-.6,82,-.6,215],[1.7,175,1.7,215],[0,216.8,9,216.8],[10,218,10,223],
     [2,147.8,13,147.8],[2,174.3,13,174.3],[9.8,151,9.8,171],[14,109,14,215],[9,96,19,96]];
+  if(skip==='detail'||skip==='missing swing'){
+    bands.push([10.3,42,10.3,79],[12.8,42,12.8,79],[1.8,42,1.8,79],[8.4,42,8.4,79],
+      [4.5,95,4.5,101],[2,94.5,4,94.5],[2,101.4,4,101.4],[-1,95,-1,101],
+      [-2,143,-2,179],[7.6,150,7.6,171],[14.4,69,14.4,76],[16.1,69,16.1,76],[13,78,17,78],
+      [9.6,114,9.6,146],[9.6,177,9.6,213],[9.6,98,9.6,105]);
+    if(skip==='detail')bands.push([-7,101.5,-1,101.5]);
+  }
   if(skip==='return')bands.splice(9,1);
   if(skip==='blocked')bands.push([-5,113,-5,143]);
   if(skip!=='island')bands.push([-87,-62.2,-26,-62.2],...[-87,-63.4,-47.8,-26.2].map(x=>[x,-62,x,-48.5]));
@@ -26,7 +34,7 @@ function fixture(angle:number,skip=''){
     const q=p(x+(a-x)*i/1000,y+(b-y)*i/1000);
     pixels[Math.floor(q.y*height/100)*width+Math.floor(q.x*width/100)]=0xff000000;
   }
-  return {sheet:{width,height,pixels},level,rect,line};
+  return {sheet:{width,height,pixels},level,rect,line,p};
 }
 
 describe('living room returns and fitted cabinets',()=>{
@@ -43,6 +51,32 @@ describe('living room returns and fitted cabinets',()=>{
     expect(fixed.kitchens).toBe(level.kitchens);
     expect(fixed.structuralWalls).toContain(level.structuralWalls![8]);
     expect(livingReturns(sheet,fixed)).toBe(fixed);
+  });
+  it('orients the handles toward each free face and retains the wall behind a small hatch',()=>{
+    const {sheet,level,p}=fixture(0,'detail');
+    const fixed=livingReturns(sheet,level);
+    const cabinets=fixed.bayCabinets!;
+    for(const q of cabinets.slice(0,4))expect(q[0].x).toBeGreaterThan(q[3].x);
+    expect(cabinets[4][0].x).toBeLessThan(cabinets[4][3].x);
+    expect(cabinets[3][0].x).toBeCloseTo(p(10.2,0).x);
+    expect(fixed.consoles![0][0].y).toBeGreaterThan(fixed.consoles![0][3].y);
+    expect(fixed.doors).toBe(level.doors);
+    expect(fixed.structuralWalls!.some(q=>q.a.y<p(0,90).y&&q.b.y>p(0,200).y&&
+      Math.abs(q.a.x-p(.4,0).x)<.02)).toBe(true);
+    expect(fixed.serviceVoids).toHaveLength(6);
+    for(const azimuth of [-108,0,45]){
+      const prepared=prepareVolumes([fixed],fixed.id);
+      const [scene]=projectVolumes(prepared,{yaw:azimuth,elevation:63,dx:0,dy:0,zoom:1},830,560,fixed.id,false);
+      expect(scene.wallHatches).toHaveLength(1);
+      expect(scene.wallPanels).toHaveLength(1);
+    }
+  });
+  it('does not open a passage or infer a hatch from a service box alone',()=>{
+    const {sheet,level}=fixture(.22,'missing swing');
+    const fixed=livingReturns(sheet,level);
+    expect(fixed.wallHatches).toBeUndefined();
+    expect(fixed.wallPanels).toHaveLength(1);
+    expect(fixed.doors).toBe(level.doors);
   });
   it('does not infer an island extension from a hob alone',()=>{
     const {sheet,level}=fixture(.22,'island');

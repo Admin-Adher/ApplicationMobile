@@ -30,7 +30,7 @@ const collections=new Set((
   'footprints structuralWalls roofPatches wetClips posts rails terracePools poolShelves plantRoomsBelow poolFittings ventGrilles '+
   'sliders thresholds jambs suiteAccess slidingAccess halls sideAccess passages doors baths basins panelTracks swingPairs '+
   'bathSurrounds caseworkLinings bedroomInsets kitchenInsets livingInsets bathInsets laundryInsets utilityInsets liftCars '+
-  'liftWells serviceVoids deskLights bedsideLights sittingPieces headboardBackings insetCounters serviceSinks fittings '+
+  'liftWells serviceVoids wallHatches wallPanels deskLights bedsideLights sittingPieces headboardBackings insetCounters serviceSinks fittings '+
   'equipment racks recycling serviceCounters serviceCabinets wardrobes fittedBacks bedsideShelves nightstands consoles '+
   'bayCabinets benches toilets bidets beds sofas armchairs lowTables sideTables rugs decks walkways squareTables '+
   'kitchens chairs coffeeTables loungers tables openings'
