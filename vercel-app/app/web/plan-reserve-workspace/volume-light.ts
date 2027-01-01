@@ -383,7 +383,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
   }
   const bed=bedRenderer({width,height,rise,nominalRise,tilt,blue,detail,levels,rgba,depth});
-  const {livingPiece,lounger,diningTable,patioPiece,roundTable,loungeFitting}=
+  const {sittingPiece,livingPiece,lounger,diningTable,patioPiece,roundTable,loungeFitting}=
     loungeRenderer({width,height,rise,sine,unit,blue,detail,stone,quadAt,panel,face});
   // Extrude either winding of a fitted panel, including tapered ends.
   function panel(points:Point[],from:number,to:number,body:RGB,lid:RGB){
@@ -820,7 +820,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     return furniture(kind,q);
   };
-  return {depth,railPixels,platform,strip,bedside,lift:(q:Point[],cut:boolean,empty=false)=>liftCar(q,cut,panel,empty),casement:(a:Point,b:Point,gauge:number,cut:boolean,deep:boolean)=>revealWindow(a,b,gauge,sine,cut,blue,deep,strip),voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),tableLamp:(q:Point[],desk=false)=>readingLamp(q,panel,desk ? .818*.32 : bedsideRise({rise,nominalRise,elevation:profile})/rise,blue,detail),serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
+  return {depth,railPixels,platform,strip,bedside,lift:(q:Point[],cut:boolean,empty=false)=>liftCar(q,cut,panel,empty),casement:(a:Point,b:Point,gauge:number,cut:boolean,deep:boolean)=>revealWindow(a,b,gauge,sine,cut,blue,deep,strip),voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),tableLamp:(q:Point[],desk=false)=>readingLamp(q,panel,desk ? .818*.32 : bedsideRise({rise,nominalRise,elevation:profile})/rise,blue,detail),serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,sittingPiece,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -1089,6 +1089,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         for(const {ring} of bedsides)lounge.push(subQuad(ring,.045,.19,.955,.954));
         for(const kind of ['wardrobes','consoles','bayCabinets','benches'] as const)
           for(const cabinet of f[kind]??[])lounge.push(inset(cabinet,.93));
+        for(const piece of f.sittingPieces??[])if(piece.kind!=='seat'&&piece.kind!=='tableLamp')lounge.push(inset(piece.ring,.7));
         for(const chair of [...f.armchairs,...f.sideTables])lounge.push(inset(chair,.59));
         ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...vanities.map(r=>inset(r,.8)),
           ...f.toilets.flatMap(q=>panContact(q,true)),...f.bidets.flatMap(q=>panContact(q,false)),...f.beds.map(q=>subQuad(q,.08,.096,.92,.92)),
@@ -1273,7 +1274,12 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         if(side)mesh.livingPiece(side.map(screen),'sofas','side');
       }
       for(const kind of ['armchairs','lowTables'] as const)
-        for(const item of f[kind])mesh.livingPiece(item.map(screen),kind);
+        for(const item of f[kind]){
+          if(kind==='armchairs'&&f.sittingPieces?.some(t=>t.kind==='seat'&&t.ring[0].x===item[0].x&&t.ring[0].y===item[0].y))
+            mesh.sittingPiece(item.map(screen),'seat');
+          else mesh.livingPiece(item.map(screen),kind);
+        }
+      for(const piece of f.sittingPieces??[])if(piece.kind!=='seat')mesh.sittingPiece(piece.ring.map(screen),piece.kind);
       for(const table of f.sideTables)mesh.roundTable(table.map(screen),false);
       for(const seat of f.loungers)mesh.lounger(seat.map(screen));
       for(const chair of f.chairs)mesh.patioPiece(chair.map(screen),true,f.slattedSeating);

@@ -109,3 +109,17 @@ it('fits padded terrace recliners and a stone insert within their plan symbols',
       expect(vertices.every(({u,v,z})=>u>=-1e-8&&v>=-1e-8&&u<=1+1e-8&&v<=1+1e-8&&z>=0&&z<1)).toBe(true);
   }
 });
+
+it('keeps the standing light, table lamp and seating within separate symbols',()=>{
+  for(const kind of ['seat','round','pebble','end','bench','tableLamp','standingLamp'] as const){
+    for(const mirror of [false,true]){
+      const {mesh,vertices,q,peak}=scene(-.94,.52,mirror);
+      mesh.sittingPiece(q,kind);
+      expect(vertices.length).toBeGreaterThan(10);
+      expect(vertices.every(({u,v,z})=>u>=-1e-8&&v>=-1e-8&&u<=1+1e-8&&v<=1+1e-8&&z>=0&&z<=1.4)).toBe(true);
+      if(kind==='seat')expect(peak().v).toBeLessThan(.25);
+      if(kind==='tableLamp')expect(Math.min(...vertices.map(v=>v.z))).toBeCloseTo(.528);
+      if(kind==='standingLamp')expect(peak().z).toBeCloseTo(1.39);
+    }
+  }
+});
