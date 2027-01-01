@@ -28,6 +28,11 @@ import {curtainedBays} from './volume-curtained-bays';
 import {bedroomCasework} from './volume-bedroom-casework';
 import {mirroredPartitions} from './volume-mirrored-partitions';
 import {printedCorners} from './volume-printed-corners';
+import {offsetEntry,twinReturns} from './volume-offset-entry';
+import {recessRails} from './volume-recess-rails';
+import {dressingLanding} from './volume-dressing-landing';
+import {skewLounge} from './volume-skew-lounge';
+import {loggiaSeating} from './volume-loggia-seating';
 import {suiteDoors} from './volume-suite-doors';
 import {residentialSanitary} from './volume-residential-sanitary';
 import {paperOverlay,planCaption} from './volume-paper-overlay';
@@ -477,7 +482,10 @@ export async function sheetGeometry(
       const recovered=twinBays(pixels,base,sanitary);
       const joined=facadeJoints(pixels,sleepingTraces(pixels,recovered));
       const terrace=poolTerrace(pixels,sanitary?wellAccess(pixels,joined):joined,analysis.lines);
-      return sanitary?sittingRoom(pixels,readingCorner(pixels,terrace)):terrace;
+      const access=offsetEntry(pixels,recessRails(pixels,terrace));
+      const seating=loggiaSeating(pixels,sanitary?sittingRoom(pixels,readingCorner(pixels,access)):access);
+      const lounge=skewLounge(pixels,seating);
+      return sanitary?dressingLanding(pixels,twinReturns(pixels,lounge)):lounge;
     };
     const finished=withEnvelope(finish(result.level,watch),analysis.lines,analysis.partial);
     const checked=finished.envelope?.kind==='garden'&&!review?.vote
