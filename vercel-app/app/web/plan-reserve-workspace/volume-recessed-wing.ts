@@ -5,9 +5,9 @@ import type {WallTrace} from './volume-walls';
 
 // Register a narrow through-suite by its glazing span. Coordinates in this
 // frame are ratios to a single bay, independent of page size and bearing.
-function frame(sheet:SheetPixels,bay:WallTrace,hand:number){
+function frame(sheet:SheetPixels,bay:WallTrace,hand:number,span=74){
   const {width:w,height:h,pixels}=sheet;
-  const u=(bay.b.x-bay.a.x)*w/7400,v=(bay.b.y-bay.a.y)*h/7400;
+  const u=(bay.b.x-bay.a.x)*w/(100*span),v=(bay.b.y-bay.a.y)*h/(100*span);
   const scale=Math.hypot(u,v);
   const p=(x:number,y:number)=>({x:bay.a.x+(x*u-hand*y*v)*100/w,y:bay.a.y+(x*v+hand*y*u)*100/h});
   const local=(q:Point)=>{
@@ -234,3 +234,69 @@ function repairWing(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
   }
   return level;
 }
+
+// A twin bedroom can inherit the four leaves of the adjacent kitchen.
+// Check the two tracks, both beds and the narrow partition behind the desk.
+export function doubleFront(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
+  const {sliders,beds,kitchens,structuralWalls:walls}=level;
+  const {width:w,height:h,pixels}=sheet;
+  if(level.purpose||level.cover||level.measuredFloors||!sliders?.length||sliders.length>64||
+    !beds?.length||beds.length>100||!kitchens?.length||kitchens.length>24||!walls?.length||
+    walls.length>850||!w||!h||pixels.length!==w*h||pixels.length>4e6)return level;
+  const {min,max,hypot}=Math;
+  for(const wide of sliders)for(const a of [wide.a,wide.b])for(const hand of [1,-1]){
+    if(wide.panels!==4)continue;
+    const {p,local,scale,ink,count}=frame(sheet,{a,b:a===wide.a?wide.b:wide.a},hand,180);
+    if(!(scale>.62&&scale<2.6))continue;
+    const near=(q:Point,x:number,y:number,t=3)=>{const r=local(q);return hypot(r.x-x,r.y-y)<t;};
+    const matches=(e:WallTrace,x:number,y:number,r:number,s:number,t=3)=>
+      (near(e.a,x,y,t)&&near(e.b,r,s,t))||(near(e.b,x,y,t)&&near(e.a,r,s,t));
+    const short=sliders.find(q=>q!==wide&&q.panels===4&&matches(q,185,0,288,0,4));
+    if(!short)continue;
+    const center=(q:Point[])=>({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2});
+    if(!kitchens.some(k=>k.top.length===4&&k.seats?.length===4&&near(center(k.top),82,63,7))||
+      ![46,97].every(y=>beds.some(q=>q.length===4&&near(center(q),255,y,6)))||
+      !level.consoles?.some(q=>q.length===4&&near(center(q),192,71,5)))continue;
+    const find=(x:number,y:number,r:number,s:number,t=3)=>walls.find(q=>matches(q,x,y,r,s,t));
+    const rim=find(62,-21,291,-21,5),spine=find(179,46,186,225,4),back=find(185,0,183,130,4);
+    const outer=find(287,35,287,149,4),top=find(288,-4,288,33),overlap=find(287,10,286,83,4);
+    const join=find(-2,-21,-2,10),sill=find(167,135,202,135),end=find(287,137,231,136,4);
+    if(!rim||!spine||!back||!outer||!top||!overlap||!join||!sill||!end)continue;
+    const crosses=(e:WallTrace)=>{
+      const i=local(e.a),j=local(e.b);
+      return max(i.x,j.x)>164&&min(i.x,j.x)<186&&max(i.y,j.y)>3&&min(i.y,j.y)<133;
+    };
+    if([level.openings,level.doors,level.passages,level.halls,level.slidingAccess,level.thresholds,sliders]
+      .some(bank=>bank?.some(crosses))||walls.some(e=>e!==spine&&e!==back&&crosses(e)))continue;
+    const stroke=(x:number,y:number,r:number,s:number)=>count(t=>
+      [-2,-1.5,-1,-.5,0,.5,1,1.5,2].some(d=>ink(x+t*(r-x)+(x===r?d:0),y+t*(s-y)+(y===s?d:0))>80))>=15;
+    if(!stroke(167,15,167,134)||!stroke(167,14,181,14)||!stroke(184,4,184,132)||
+      !stroke(286,10,286,130)||!stroke(0,-22,62,-22)||!stroke(188,0,278,0))continue;
+    const removed=new Set([rim,spine,back,outer,top,overlap]);
+    const next=walls.filter(q=>!removed.has(q));
+    const line=(x:number,y:number,r:number,s:number,width:number)=>
+      next.push({a:p(x,y),b:p(r,s),widthPct:width*scale*100/w});
+    const left=(e:WallTrace)=>local(e.a).x<local(e.b).x?e.a:e.b;
+    const high=(e:WallTrace)=>local(e.a).y<local(e.b).y?e.a:e.b;
+    const joint=local(high(join)),base=local(left(sill)),edge=local(left(end)===end.a?end.b:end.a);
+    line(joint.x,joint.y,edge.x,joint.y,2);
+    line(edge.x,joint.y,edge.x,edge.y,4);
+    line(278,0,edge.x,0,4);
+    line(180,0,185,0,3);
+    line(181.5,0,181.5,14.5,3);
+    line(base.x,14.5,181.5,14.5,3);
+    line(base.x,14.5,base.x,base.y,3);
+    line(184,0,184,46,2);
+    line(181.5,46,181.5,base.y,7);
+    const tail=high(spine)===spine.a?spine.b:spine.a;
+    next.push({...spine,a:p(181.5,base.y),b:tail});
+    const serviceVoids=[...level.serviceVoids??[],
+      [p(base.x+1.5,16),p(183,16),p(183,46),p(base.x+1.5,46)],
+      [p(base.x+1.5,46),p(178,46),p(178,base.y-1),p(base.x+1.5,base.y-1)]];
+    const start=left(short)===short.a;
+    return {...level,structuralWalls:next,serviceVoids,
+      sliders:sliders.map(q=>q!==short?q:{...q,a:p(start?185:278,0),b:p(start?278:185,0),panels:2})};
+  }
+  return level;
+}
+

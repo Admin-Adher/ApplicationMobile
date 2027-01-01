@@ -1,4 +1,4 @@
-import {recessedWing} from './volume-recessed-wing';
+import {doubleFront,recessedWing} from './volume-recessed-wing';
 import {sittingRoom} from './volume-sitting-room';
 import {withEnvelope} from './volume-envelope';
 import {readingCorner} from './volume-reading-corner';
@@ -506,7 +506,7 @@ export async function sheetGeometry(
       const wetRooms=sanitary?linkedWashrooms(pixels,recessJambs(pixels,cabinAccess(pixels,dressingLanding(pixels,twinReturns(pixels,lounge))))):lounge;
       const edge=exposedElbow(pixels,poolRim(pixels,longBedsides(pixels,livingReturns(pixels,wetRooms))));
       const perimeter=poolEnd(pixels,cutReturn(pixels,edge));
-      return sanitary?recessedWing(pixels,perimeter):perimeter;
+      return doubleFront(pixels,sanitary?recessedWing(pixels,perimeter):perimeter);
     };
     const finished=withEnvelope(finish(result.level,watch),analysis.lines,analysis.partial);
     const checked=finished.envelope?.kind==='garden'&&!review?.vote
