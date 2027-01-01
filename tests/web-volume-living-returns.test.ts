@@ -45,7 +45,8 @@ describe('living room returns and fitted cabinets',()=>{
     expect(fixed.sliders).toHaveLength(2);
     expect(fixed.sliders![1].a).toBe(level.sliders![1].a);
     expect(fixed.sliders![1].frameCut).toBe(true);
-    expect(fixed.bayCabinets).toHaveLength(5);
+    expect(fixed.bayCabinets).toHaveLength(4);
+    expect(fixed.liningInserts).toHaveLength(1);
     expect(fixed.consoles).toHaveLength(3);
     expect(fixed.tables).toBe(level.tables);
     expect(fixed.kitchens).toBe(level.kitchens);
@@ -57,7 +58,7 @@ describe('living room returns and fitted cabinets',()=>{
     const fixed=livingReturns(sheet,level);
     const cabinets=fixed.bayCabinets!;
     for(const q of cabinets.slice(0,4))expect(q[0].x).toBeGreaterThan(q[3].x);
-    expect(cabinets[4][0].x).toBeLessThan(cabinets[4][3].x);
+    expect(cabinets).toHaveLength(4);
     expect(cabinets[3][0].x).toBeCloseTo(p(10.2,0).x);
     expect(fixed.consoles![0][0].y).toBeGreaterThan(fixed.consoles![0][3].y);
     expect(fixed.doors).toBe(level.doors);
@@ -68,8 +69,21 @@ describe('living room returns and fitted cabinets',()=>{
       const prepared=prepareVolumes([fixed],fixed.id);
       const [scene]=projectVolumes(prepared,{yaw:azimuth,elevation:63,dx:0,dy:0,zoom:1},830,560,fixed.id,false);
       expect(scene.wallHatches).toHaveLength(1);
+      expect(scene.liningInserts).toHaveLength(1);
+      expect(scene.bayCabinets).toHaveLength(4);
       expect(scene.wallPanels).toHaveLength(1);
     }
+  });
+  it('keeps the hatched compartment between its returns without an accessible front',()=>{
+    const {sheet,level,rect}=fixture(.22,'detail');
+    const fixed=livingReturns(sheet,level);
+    const insert=rect(1.7,149.5,9.8,172.5);
+    const close=(points:typeof insert)=>points.map(p=>({x:expect.closeTo(p.x,9),y:expect.closeTo(p.y,9)}));
+    expect(fixed.liningInserts).toEqual([close(insert)]);
+    expect(fixed.bayCabinets).toHaveLength(4);
+    expect(fixed.serviceVoids).toContainEqual(close(rect(9.8,149.5,14,172.5)));
+    const existing={...level,liningInserts:[insert]};
+    expect(livingReturns(sheet,existing)).toBe(existing);
   });
   it('does not open a passage or infer a hatch from a service box alone',()=>{
     const {sheet,level}=fixture(.22,'missing swing');
@@ -82,7 +96,8 @@ describe('living room returns and fitted cabinets',()=>{
     const {sheet,level}=fixture(.22,'island');
     const fixed=livingReturns(sheet,level);
     expect(fixed.consoles).toHaveLength(0);
-    expect(fixed.bayCabinets).toHaveLength(5);
+    expect(fixed.bayCabinets).toHaveLength(4);
+    expect(fixed.liningInserts).toHaveLength(1);
   });
   it.each(['return','blocked','door','existing','sink','short slab'])('rejects conflicts including %s',reason=>{
     const {sheet,level,rect,line}=fixture(-.24,reason);

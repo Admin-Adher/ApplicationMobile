@@ -47,7 +47,7 @@ export function livingReturns(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
     if([walls,doors,level.passages,level.panelTracks,level.rails,level.openings,level.posts,sliders,
       level.slidingAccess,level.thresholds,level.jambs,level.sideAccess,level.suiteAccess,level.halls,
       level.swingPairs].some(g=>g?.some(q=>!known.includes(q)&&overlaps([q.a,q.b])))||
-      [level.wallHatches,level.wallPanels,level.bayCabinets,level.wardrobes,level.consoles,level.benches,level.stairs,level.chairs,
+      [level.wallHatches,level.wallPanels,level.liningInserts,level.bayCabinets,level.wardrobes,level.consoles,level.benches,level.stairs,level.chairs,
         level.sofas,level.beds,level.armchairs,level.serviceVoids,level.fittings?.map(t=>t.ring),
         level.sittingPieces?.map(t=>t.ring),island.seats].some(g=>g?.some(overlaps)))continue;
     const band=(x:number,y:number,r:number,b:number)=>{
@@ -77,11 +77,14 @@ export function livingReturns(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
       band(1.8,42,1.8,79)>48&&band(8.4,42,8.4,79)>46;
     const back=inset?10.2:8.3,lip=inset?12.8:10.6;
     const cabinets=[along(0,-77.4,13.9,-63.3),along(0,-63.3,8.5,-50.4),along(0,-50.4,13.9,-10),
-      along(-3.3,40.2,back,80.2),along(9.8,149.5,1.7,172.5)];
-    // Storage geometry is back-first. The island and dining fronts
-    // face the room, the box behind the partition faces the recess.
+      along(-3.3,40.2,back,80.2)];
+    // No usable front between the uninterrupted lining, two returns
+    // and outer wall. Preserve the hatch footprint without inventing
+    // storage, hardware, a furniture shadow or a door through the wall.
+    const insert=box(1.7,149.5,9.8,172.5);
+    // Storage geometry is back-first. The accessible fronts face the room.
     for(const cabinet of cabinets)cabinet.reverse();
-    if(!cabinets.every(q=>q.every(p=>footprints.some(t=>insideRoom(p,t)))))continue;
+    if(![...cabinets,insert].every(q=>q.every(p=>footprints.some(t=>insideRoom(p,t)))))continue;
     const out=walls.filter(q=>![tip,outer,top,cap,left,right,ledge,edge].includes(q));
     const line=(x:number,y:number,r:number,b:number,g:number)=>({a:point(x,y),b:point(r,b),widthPct:g*Math.sqrt(d)*100/w});
     const horiz=(x:number,r:number,y:number,b:number)=>out.push(line(x,(y+b)/2,r,(y+b)/2,b-y));
@@ -95,7 +98,7 @@ export function livingReturns(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
     vert(9.6,19.5,96,106);vert(14,19.5,106,270.8);
     horiz(1.7,14,147.4,149.5);horiz(1.7,14,172.5,174.7);
     horiz(-.9,11.4,215.2,217.6);vert(9,11.4,217.6,230.5);
-    const detail:Partial<VolumeLevel>={};
+    const detail:Partial<VolumeLevel>={liningInserts:[...level.liningInserts??[],insert]};
     // Keep the room wall intact. A small swing and a shallow box on its
     // reverse indicate a recessed access face, not a walk-through doorway.
     const hatch=band(-7,101.5,-1,101.5)>42&&band(4.5,95,4.5,101)>46&&
