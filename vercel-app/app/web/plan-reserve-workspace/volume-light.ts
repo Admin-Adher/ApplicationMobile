@@ -1170,6 +1170,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     // a threshold. The colour and the parapet height are illustrative.
     // Exterior paving shares only this finish. The walk remains level and open.
     for(const deck of [...f.decks,...(showFinishes?[]:f.walkways??[])]){
+      if(showFinishes&&f.fixtureZones?.some(z=>z.localGrid&&z.finish==="terrace"&&z.points.every(p=>deck.some(d=>Math.hypot(p.x-d.x,p.y-d.y)<.05))))continue;
       const [a,b]=deck;
       const finish=ctx.createLinearGradient(a.x,a.y,b.x,b.y);
       finish.addColorStop(0,blue?'#c2d5ee':'#d7c6b3');
