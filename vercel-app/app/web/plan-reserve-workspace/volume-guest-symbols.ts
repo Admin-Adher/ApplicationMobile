@@ -167,6 +167,59 @@ export function guestSymbols(space:RowSpace,n:VolumeLevel,bays:Bay[],sanitary:bo
       break;
     }
   }
-  return {...out,...(marks.length?{guestMarks:marks}:{}),...(fittings.length?{fittings}:{}),
-    ...(extras.length?{structuralWalls:[...out.structuralWalls!,...extras]}:{})};
+  const complete=extras.length?{...out,structuralWalls:[...out.structuralWalls!,...extras]}:out;
+  const backed=sanitary?serviceBacks(space,complete):complete;
+  return {...backed,...(marks.length?{guestMarks:marks}:{}),...(fittings.length?{fittings}:{})};
+}
+
+// A lining behind a cistern is thinner than the dividing wall. Locate
+// the two returns by their existing intersections, never by room name.
+// Keep the measured pans and both transverse closures in place.
+function serviceBacks(space:RowSpace,n:VolumeLevel):VolumeLevel{
+  const {P,span,box,rect,ink,X}=space;
+  if(!n.toilets?.length||!n.structuralWalls?.length||n.structuralWalls.length>480)return n;
+  const walls=n.structuralWalls.map(span),v=walls.filter(w=>w.w<.25&&!w.s.widthPct);
+  const gates=[...n.openings??[],...n.doors??[],...n.passages??[],...n.sideAccess??[],...n.halls??[]].map(span);
+  const cores=[...n.serviceVoids??[]];
+  const parts=new Map<typeof walls[number],typeof n.structuralWalls>();
+  const pans=n.toilets.map(box).filter(q=>q.w>=10&&q.w<=16&&q.h>=6&&q.h<=10&&abs(X(q.q[0])-X(q.q[1]))<.3);
+  for(const spine of v.filter(w=>w.h>75)){
+    const sides=pans.flatMap(q=>{
+      const back=X(q.q[0]),sign=Math.sign(q.x-back),gap=sign*(back-spine.x);
+      if(gap<4.8||gap>10||q.y<spine.t+20||q.y>spine.b-20)return [];
+      const faces=v.filter(w=>w.h>=22&&w.h<=33&&q.t>w.t+4&&q.b<w.b-2&&
+        sign*(back-w.x)>.6&&sign*(back-w.x)<2.6);
+      if(faces.length!==1)return [];
+      const wall=faces[0],{t,b}=wall;
+      if(![t,b].every(y=>walls.some(a=>a.h<.4&&abs(a.y-y)<1&&a.l<back&&a.r>back)))return [];
+      if(gates.some(a=>a.r>min(back,spine.x)-1&&a.l<max(back,spine.x)+1&&a.b>t-.5&&a.t<b+.5))return [];
+      const stroke=(x:number)=>[-.75,0,.75].some(dx=>[.12,.24,.31,.52,.7,.87].every(k=>ink(x+dx,t+k*(b-t))));
+      if(!stroke(back))return [];
+      return [{back,sign,wall,t,b,q,stroke}];
+    });
+    if(!sides.length||sides.length>2||parts.has(spine)||sides.some(s=>parts.has(s.wall)))continue;
+    const [a,b]=sides;
+    if(!b&&pans.some(q=>q!==a.q&&abs(q.y-a.q.y)<2&&abs(q.x-spine.x)<20))continue;
+    if(b&&(a.sign===b.sign||abs(a.q.y-b.q.y)>1.5||abs(a.t-b.t)>1||abs(a.b-b.b)>2))continue;
+    const center=b?(a.back+b.back)/2:spine.x;
+    const half=b?abs(a.back-b.back)*.14:min(2,abs(a.back-center)*.32);
+    if(abs(center-spine.x)>2.25||!a.stroke(center)||cores.length+sides.length>100)continue;
+    const line=(x:number,t:number,b:number,width:number)=>({a:P(x,t),b:P(x,b),widthPct:width/20});
+    if(b){
+      // Only the enclosed portion is re-centred. Both ends meet an
+      // existing cross wall. The long wall behind the beds is untouched.
+      const bottom=min(a.b,b.b);
+      parts.set(spine,[{a:P(spine.x,spine.t),b:P(spine.x,a.t)},line(center,a.t,bottom,2*half),
+        {a:P(spine.x,bottom),b:P(spine.x,spine.b)}]);
+    }
+    for(const {wall,t,b:bottom,back,sign,q} of sides){
+      const width=abs(back-center),thin=width*.18;
+      const inset=min(width*.4,width-half-.9);
+      const lo=max(t+2,q.y-q.h*.8),hi=min(bottom-1,q.y+q.h*.8);
+      parts.set(wall,[line(back-sign*thin/2,t,bottom,thin),
+        line(back-sign*(thin+inset)/2,lo,hi,inset-thin)]);
+      cores.push(rect(min(center,back),t,max(center,back),bottom));
+    }
+  }
+  return parts.size?{...n,serviceVoids:cores,guestWallView:walls.flatMap(w=>parts.get(w)??[w.s])}:n;
 }
