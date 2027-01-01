@@ -57,3 +57,24 @@ describe('Paired wet rooms',()=>{
     }
   });
 });
+
+it('rejects a tilted cluster unless a basin symbol and both matching stalls support relocation',()=>{
+  const {base,p,sheet}=sample();
+  const wall=base.structuralWalls!;
+  wall[1]={a:p(-2,38),b:p(62,46)};
+  const ring=(x:number,y:number,r:number,h:number)=>[p(x,y),p(x+r,y+r/8),p(x+r-h/8,y+r/8+h),p(x-h/8,y+h)];
+  const [vanity,shower,wc]=base.fittings!;
+  vanity.ring=ring(9,65,46,8);
+  const vertical=(x:number)=>{const [a,b,c,d]=ring(x,23,11,8);return [a,d,c,b];};
+  shower.ring=vertical(17);
+  wc.ring=vertical(34);
+  expect(wetBays(sheet,base)).toBe(base);
+  for(let x=26;x<=34;x++)for(let y=-18;y<=-16;y++)sheet.pixels[(360+y)*sheet.width+324+x]=0xff000000;
+  const out=wetBays(sheet,base);
+  expect(out.bathInsets).toHaveLength(3);
+  expect(out.fittings![0].ring.every(q=>q.y<p(0,0).y)).toBe(true);
+  expect(out.structuralWalls).not.toContain(wall[1]);
+  expect(out.doors).toBe(base.doors);
+  vanity.room='separate';
+  expect(wetBays(sheet,base)).toBe(base);
+});

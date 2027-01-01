@@ -18,9 +18,9 @@ import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligen
 // renderer never looks up an adjoining storey. Supply levels bottom to top.
 // Ascent is physical low-to-high in drawing order on both sheets.
 // Arrival denotes a stairwell going down from this level.
-export type ExteriorStair = {entry:Point[]; bridge?:Point[]; tail?:Point[]; lowerSteps?:number; visibleFraction?:number};
+export type ExteriorStair = {entry:Point[]; bridge?:Point[]; tail?:Point[]; lowerSteps?:number; visibleFraction?:number; turn?:Point[][]};
 function mapExterior(e:ExteriorStair,fn:(p:Point)=>Point):ExteriorStair{
-  return {...e,entry:e.entry.map(fn),bridge:e.bridge?.map(fn),tail:e.tail?.map(fn)};
+  return {...e,...(e.turn?{turn:e.turn.map(q=>q.map(fn))}:{}),entry:e.entry.map(fn),bridge:e.bridge?.map(fn),tail:e.tail?.map(fn)};
 }
 export type StairRun = {fold?:{lower:Point[];steps:number};landing?:Point[];exterior?:ExteriorStair;steps:number; ascent?:1|-1; arrival?:true; inferred?:true; paired?:true};
 type PostTrace=WallTrace & {square?:true};
@@ -544,9 +544,10 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   if(structural && footprints.length) (level.stairs??[]).slice(0,100).forEach((r,i)=>{
     if(r.length!==4 || !r.every(onSheet))return;
     const run=level.stairRuns?.[i];
-    const outside=run?.exterior;
-    if(outside){
+    let outside=run?.exterior;
+    if(run&&outside){
       const quad=(r?:Point[])=>r?.length===4&&r.every(onSheet);
+      if(outside.turn&&(run.arrival||outside.turn.length!==3||!outside.turn.every(quad)))outside={...outside,turn:undefined};
       if(!quad(outside.entry)||!run.ascent||!run.inferred||!Number.isInteger(run.steps)||run.steps<2||run.steps>48)return;
       if(run.arrival?(!quad(outside.tail)||!quad(outside.bridge)||!Number.isInteger(outside.lowerSteps)||
         !(outside.lowerSteps!>=2&&outside.lowerSteps!<=run.steps-2)||run.ascent!==-1):

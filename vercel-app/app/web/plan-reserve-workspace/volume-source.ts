@@ -35,6 +35,7 @@ import {linkedWashrooms} from './volume-linked-washrooms';
 import {longBedsides} from './volume-long-bedsides';
 import {livingReturns} from './volume-living-returns';
 import {poolRim} from './volume-pool-rim';
+import {cutReturn} from './volume-cut-return';
 import {exposedElbow} from './volume-roof-elbow';
 import {courtPockets} from './volume-court-pockets';
 import {recessRails,recessJambs} from './volume-recess-rails';
@@ -501,7 +502,8 @@ export async function sheetGeometry(
       const seating=loggiaSeating(pixels,sanitary?sittingRoom(pixels,readingCorner(pixels,access)):access);
       const lounge=skewLounge(pixels,seating);
       const wetRooms=sanitary?linkedWashrooms(pixels,recessJambs(pixels,cabinAccess(pixels,dressingLanding(pixels,twinReturns(pixels,lounge))))):lounge;
-      return exposedElbow(pixels,poolRim(pixels,longBedsides(pixels,livingReturns(pixels,wetRooms))));
+      const edge=exposedElbow(pixels,poolRim(pixels,longBedsides(pixels,livingReturns(pixels,wetRooms))));
+      return cutReturn(pixels,edge);
     };
     const finished=withEnvelope(finish(result.level,watch),analysis.lines,analysis.partial);
     const checked=finished.envelope?.kind==='garden'&&!review?.vote
