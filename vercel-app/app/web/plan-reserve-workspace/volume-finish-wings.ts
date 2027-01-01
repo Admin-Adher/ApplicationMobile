@@ -289,7 +289,151 @@ export function finishWings(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
     }
   }
   if(!floors.length||[...repaired.values(),...extras].some(s=>!valid(s.a)||!valid(s.b)||len(s)<.5))return n;
-  return {...n,...(runsOut?{stairRuns:runsOut}:{}),wingFloors:floors,structuralWalls:[...walls.filter(s=>!remove.has(s)).map(s=>repaired.get(s)??s),...extras],
+  return registerLanding(sheet,{...n,...(runsOut?{stairRuns:runsOut}:{}),wingFloors:floors,structuralWalls:[...walls.filter(s=>!remove.has(s)).map(s=>repaired.get(s)??s),...extras],
     ...(paired.size?{openings:n.openings?.map(s=>paired.has(s)?{...s,pairedProfile:true}:s)}:{}),
-    fittedBacks:panels,bedsideShelves:tops,consoles:desks};
+    fittedBacks:panels,bedsideShelves:tops,consoles:desks});
+}
+
+// Resolve the small bearing left by the coarse flight detector. Sample
+// both the longitudinal axis and the independent sequence of nosings.
+function refineFlight(sheet:SheetPixels,quad:Point[],count:number){
+  const {width:w,height:h,pixels}=sheet;
+  const px=(a:Point)=>({x:a.x*w/100,y:a.y*h/100});
+  const [a,b,c,d]=quad.map(px),x=mid(a.x,b.x),y=mid(a.y,b.y);
+  const W=hypot(b.x-a.x,b.y-a.y),L=hypot(c.x-b.x,c.y-b.y);
+  if(!Number.isInteger(count)||count<5||count>32||W<20||W>40||L/count<4||L/count>9||
+    abs(hypot(c.x-d.x,c.y-d.y)-W)>1||abs(hypot(a.x-d.x,a.y-d.y)-L)>1)return;
+  const u=(b.x-a.x)/W,v=(b.y-a.y)/W;
+  if(hypot(c.x-b.x+v*L,c.y-b.y-u*L)>1)return;
+  const centroid=(across:number,along:number,axis:boolean)=>{
+    let sum=0,moment=0;
+    const limit=axis?15:10;
+    for(let i=-limit;i<=limit;i++){
+      const s=across+(axis?i/5:0),t=along+(axis?0:i/5);
+      const ix=floor(x+s*u-t*v),iy=floor(y+s*v+t*u);
+      if(ix<0||ix>=w||iy<0||iy>=h)return;
+      const rgb=pixels[iy*w+ix];
+      const ink=max(0,255-max(rgb&255,rgb>>>8&255,rgb>>>16&255)-(axis?(L>75?150:95):45));
+      sum+=ink;moment+=ink*i/5;
+    }
+    if(axis?sum>55&&sum<970:sum>180)return moment/sum;
+  };
+  function fit(axis:boolean,along=0){
+    let n=0,s=0,t=0,st=0,ss=0;
+    for(let i=axis?2:-9;i<=(axis?L-1:9);i+=.5){
+      if(!axis&&abs(i)<2)continue;
+      const j=axis?centroid(0,i,true):centroid(i,along,false);
+      if(j===undefined)continue;
+      n++;s+=i;t+=j;st+=i*j;ss+=i*i;
+    }
+    if(n<(axis?L*.65:15)||ss*n-s*s<=0)return;
+    const slope=(st*n-s*t)/(ss*n-s*s);
+    return {slope,offset:(t-s*slope)/n};
+  }
+  const axis=fit(true);
+  if(!axis)return;
+  const slopes:number[]=[];
+  for(let i=0;i<=count;i++){
+    const row=fit(false,i*L/count);
+    if(row&&abs(row.slope)<.075)slopes.push(row.slope);
+  }
+  if(slopes.length<count*.75)return;
+  slopes.sort((a,b)=>a-b);
+  const median=slopes[floor(slopes.length/2)];
+  if(abs(axis.slope+median)>.018||abs(axis.slope)>.05||abs(axis.offset)>1.5)return;
+  // Short runs have fewer axis samples. Use the transverse fit too.
+  const skew=L>75?-axis.slope:(median-axis.slope)/2;
+  const tick=Math.PI/180*(L>75?.1:.2);
+  const angle=Math.round(Math.atan(skew)/tick)*tick;
+  const co=Math.cos(angle),si=Math.sin(angle);
+  const point=(s:number,t:number)=>{
+    const dx=axis.offset+co*s-si*t,dy=si*s+co*t;
+    return {x:(x+u*dx-v*dy)*100/w,y:(y+v*dx+u*dy)*100/h};
+  };
+  const out=[point(-W/2,0),point(W/2,0),point(W/2,L),point(-W/2,L)];
+  if(out.every(valid)&&out.every((q,i)=>hypot(px(q).x-px(quad[i]).x,px(q).y-px(quad[i]).y)<3.5))return out;
+}
+
+// A bridge between a square lift lobby and a recessed, angled entrance.
+// Both stairs must start on this deck. Do not straighten arbitrary slab
+// contours, extend across a door, or infer the continuation above a cut.
+export function registerLanding(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
+  const {stairs,stairRuns:runs,walkways,footprints:rings,measuredFloors:zone,wingFloors:wings,doors}=n;
+  const quad=(q?:Point[]):q is Point[]=>q?.length===4&&q.every(valid);
+  if(!stairs||!runs||stairs.length!==runs.length||runs.length>64||!walkways?.length||walkways.length>16||
+    !rings?.length||rings.length>60||rings.some(q=>q.length>2000||!q.every(valid))||
+    !zone||zone.patches.length>120||!wings?.length||wings.length>12||!doors?.length||
+    doors.length>96||sheet.width<400||sheet.height<400||sheet.pixels.length!==sheet.width*sheet.height)return n;
+  const dx=(p:Point,q:Point)=>(p.x-q.x)*sheet.width/100;
+  const dy=(p:Point,q:Point)=>(p.y-q.y)*sheet.height/100;
+  const distance=(p:Point,q:Point)=>hypot(dx(p,q),dy(p,q));
+  const mix=(p:Point,q:Point,t:number)=>({x:p.x+t*(q.x-p.x),y:p.y+t*(q.y-p.y)});
+  const project=(a:Point,b:Point,p:Point)=> (dx(p,a)*dx(b,a)+dy(p,a)*dy(b,a))/distance(a,b);
+  const side=(a:Point,b:Point,p:Point)=> (dx(b,a)*dy(p,a)-dy(b,a)*dx(p,a))/distance(a,b);
+  for(const [index,run] of runs.entries()){
+    const down=run.exterior,deck=down?.bridge;
+    if(!run.arrival||!run.inferred||!down?.lowerSteps||!quad(down.tail)||!quad(deck)||!quad(down.entry)||!quad(stairs[index]))continue;
+    const [a,b,c,d]=deck,width=distance(b,c),length=distance(a,b);
+    if(width<32||width>95||length<width*1.5||length>width*4||abs(distance(a,d)-width)>6)continue;
+    const onDeck=(p:Point)=>abs(side(a,b,p))<.2&&project(a,b,p)>0&&project(a,b,p)<length;
+    const walk=walkways.find(q=>quad(q)&&[q[1],q[2]].every(p=>abs(side(a,d,p))<.3&&
+      project(a,d,p)>0&&project(a,d,p)<distance(a,d)));
+    if(!walk||!down.entry.slice(0,2).every(onDeck))continue;
+    const upIndex=runs.findIndex(r=>r.inferred&&r.ascent===1&&!r.arrival&&r.exterior?.visibleFraction&&
+      !r.exterior.turn&&quad(r.exterior.entry)&&r.exterior.entry.slice(0,2).every(onDeck));
+    const up=runs[upIndex]?.exterior;
+    if(!up||!quad(stairs[upIndex]))continue;
+    // The local grain must cover the whole landing, including the strip
+    // previously filled by a separately oriented walkway material.
+    const lift=wings.flatMap(w=>w.patches).filter(q=>q.finish==='living'&&quad(q.points)&&
+      distance(q.points[1],walk[1])<7&&distance(q.points[2],walk[2])<7);
+    if(lift.length!==1)continue;
+    const t=(p:Point)=>project(b,c,p),s=(p:Point)=>side(b,c,p);
+    const inside=(p:Point)=>t(p)>0&&t(p)<width&&s(p)>0;
+    const door=doors.filter(o=>inside(o.a)&&inside(o.b)&&s(o.a)<width*.65&&s(o.a)>width*.2&&
+      abs(s(o.b)-s(o.a))<1.5&&abs(t(o.b)-t(o.a))>width*.35);
+    if(door.length!==1)continue;
+    const threshold=zone.patches.filter(q=>q.finish==='living'&&quad(q.points)&&
+      [q.points[0],q.points[3]].every(p=>inside(p)&&s(p)<min(s(door[0].a),s(door[0].b)))&&
+      t(q.points[0])>max(t(door[0].a),t(door[0].b))&&t(q.points[3])<min(t(door[0].a),t(door[0].b)));
+    if(threshold.length!==1)continue;
+    const candidates=rings.filter(r=>r.some(p=>distance(p,b)<3)&&r.some(p=>distance(p,c)<3));
+    if(candidates.length!==1)continue;
+    const ring=candidates[0],edge=ring.filter(p=>abs(s(p))<3&&t(p)>0&&t(p)<width);
+    const first=ring.indexOf(edge[0]),last=ring.indexOf(edge[edge.length-1]);
+    if(edge.length<4||first<1||last>=ring.length-1||last-first+1!==edge.length||
+      edge.some((p,i)=>i&&t(p)<=t(edge[i-1]))||t(ring[first-1])>=0||t(ring[last+1])<=width)continue;
+    const extend=(p:Point,q:Point)=>{
+      const h=s(q)-s(p);
+      if(h<width*.3)return;
+      const z=mix(p,q,-s(p)/h);
+      if(t(z)>0&&t(z)<width&&valid(z))return z;
+    };
+    const [l,r,h,j]=threshold[0].points;
+    const start=extend(l,r),end=extend(j,h);
+    if(!start||!end)continue;
+    const [p0,p1,p2,p3]=lift[0].points;
+    const meet=(p:Point,q:Point)=>mix(p,q,side(a,d,p)/(side(a,d,p)-side(a,d,q)));
+    const near=meet(p0,p1),far=meet(p3,p2);
+    if(!valid(near)||!valid(far)||distance(near,walk[1])>4||distance(far,walk[2])>4)continue;
+    const updated=stairs.slice(),flights=runs.slice();
+    for(const i of [index,upIndex]){
+      const current=runs[i],e=current.exterior!;
+      const revised=refineFlight(sheet,stairs[i],current.steps-(e.lowerSteps??0));
+      if(!revised)continue;
+      const [left,right,f2,f3]=revised;
+      const foot=(p:Point,q:Point)=>mix(p,q,side(a,b,p)/(side(a,b,p)-side(a,b,q)));
+      const entry=[foot(left,f3),foot(right,f2),right,left];
+      if(!entry.every(valid)||!entry.slice(0,2).every(onDeck)||entry.some((p,k)=>distance(p,e.entry[k])>4)||
+        [left,right].some(p=>side(a,b,p)<=0))continue;
+      const tail=e.tail&&e.lowerSteps?refineFlight(sheet,e.tail,e.lowerSteps):undefined;
+      updated[i]=revised;
+      flights[i]={...current,exterior:{...e,entry,...(tail?{tail}:{})}};
+    }
+    const contour=[...ring.slice(0,first),b,c,...ring.slice(last+1)];
+    return {...n,stairs:updated,stairRuns:flights,footprints:rings.map(q=>q===ring?contour:q),
+      measuredFloors:{...zone,patches:zone.patches.map(q=>q===threshold[0]?{...q,points:[start,r,h,end]}:q)},
+      wingFloors:wings.map(w=>({...w,patches:w.patches.map(q=>q===lift[0]?{...q,points:[p0,near,far,p3]}:q)}))};
+  }
+  return n;
 }
