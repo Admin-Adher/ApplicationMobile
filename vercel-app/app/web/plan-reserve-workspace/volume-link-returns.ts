@@ -51,7 +51,7 @@ export function linkReturns(lower:VolumeLevel,upper:VolumeLevel):VolumeLevel[]{
         !q.every((p,k)=>diff(p,ring[k])<pitch*1.6))return [];
       return [ring];
     });
-    if(pick.length!==1)continue;
+    if(pick.length!==1||q.every((p,j)=>(j<2)!==(r.ascent===-1)||diff(p,pick[0][j])<1e-6))continue;
     stairs[i]=q.map((p,j)=>(j<2)===(r.ascent===-1)?pick[0][j]:p);
     changed=true;
   }
@@ -125,5 +125,5 @@ export function linkReturns(lower:VolumeLevel,upper:VolumeLevel):VolumeLevel[]{
     changed=true;
   }
   for(const i of [...shared].reverse()){stairs.splice(i,1);runs.splice(i,1)}
-  return changed?[{...lower,stairs,stairRuns:runs,footprints},{...upper,stairRuns:above}]:[lower,upper];
+  return changed?[{...lower,stairs,stairRuns:runs.length===starts.length&&runs.every((r,i)=>r===starts[i])?starts:runs,footprints},{...upper,stairRuns:above}]:[lower,upper];
 }
