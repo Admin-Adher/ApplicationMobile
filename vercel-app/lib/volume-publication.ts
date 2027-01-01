@@ -27,7 +27,7 @@ export function challenge(request:Request,auth:string){
 // Rebuild an export from geometric primitives only. Never copy a level,
 // room, audit record or source identifier wholesale into the viewer.
 const collections=new Set((
-  'footprints structuralWalls roofPatches wetClips posts rails terracePools poolShelves plantRoomsBelow poolFittings ventGrilles '+
+  'footprints slabRepairs structuralWalls roofPatches wetClips posts rails terracePools poolShelves plantRoomsBelow poolFittings ventGrilles '+
   'sliders thresholds jambs suiteAccess slidingAccess halls sideAccess passages doors baths basins panelTracks swingPairs '+
   'bathSurrounds caseworkLinings bedroomInsets kitchenInsets livingInsets bathInsets laundryInsets utilityInsets liftCars '+
   'liftWells serviceVoids wallHatches wallPanels liningInserts deskLights bedsideLights sittingPieces headboardBackings insetCounters serviceSinks fittings '+

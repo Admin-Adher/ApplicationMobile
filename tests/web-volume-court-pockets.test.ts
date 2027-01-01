@@ -1,0 +1,55 @@
+import {describe,it,expect} from 'vitest';
+import {prepareVolumes,projectVolumes,type VolumeLevel} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
+import {courtPockets} from '../vercel-app/app/web/plan-reserve-workspace/volume-court-pockets';
+
+function fixture(scale:number){
+  const width=1800,height=880,pixels=new Uint32Array(width*height).fill(0xff000000);
+  const p=(u:number,v:number)=>({x:(301+scale*u)*100/width,y:(70+scale*v)*100/height});
+  const line=(u:number,v:number,r:number,b:number)=>({a:p(u,v),b:p(r,b)});
+  const box=(l:number,t:number,r:number,b:number)=>[p(l,t),p(r,t),p(r,b),p(l,b)];
+  for(let i=0;i<1000;i++){
+    const q=p(481.5,49+13*i/1000);
+    pixels[Math.floor(q.y*height/100)*width+Math.floor(q.x*width/100)]=0xffffffff;
+  }
+  const outer=[[0,0],[1000,0],[1000,525],[987.5,525],[987.5,489.5],[887.5,489.5],[887.5,525],[0,525],
+    [0,511],[-212,511],[-212,14],[0,14]].map(([x,y])=>p(x,y));
+  const level={id:'court',label:'',width,height,rooms:[],pins:[],stairs:[],stairRuns:[],
+    envelope:{kind:'garden',width:18,length:40,pool:16,depth:3,terrace:7,annex:4},
+    structuralWalls:[line(0,1,996,1),line(478,66,532,66),line(364,65,364,118),line(493,377,493,402),
+      line(886,416,886,525),line(899,410,899,489),line(493,-7,493,66)],
+    terracePools:[box(-204,41,-109,480)],decks:[box(-212,14,0,511)],
+    footprints:[outer,box(480.5,48.5,488.5,64.5),box(343.5,73.5,359.5,86.5),
+      box(478.5,378.5,489.5,395.5),box(887.5,434.5,894.5,450.5),box(214,221,243,259)]
+  } as VolumeLevel;
+  return {sheet:{width,height,pixels},level,p,box,line};
+}
+
+describe('garden plan wall recesses',()=>{
+  it.each([.8,1,1.3])('retains the survey and the real floor opening at %s',s=>{
+    const {sheet,level,p}=fixture(s);
+    const fixed=courtPockets(sheet,level);
+    expect(fixed.slabRepairs).toHaveLength(4);
+    expect(fixed.footprints).toBe(level.footprints);
+    expect(fixed.serviceVoids).toHaveLength(6);
+    expect(fixed.liningInserts).toHaveLength(3);
+    expect(fixed.structuralWalls![6].a.y).toBeCloseTo(p(493,1).y);
+    const project=(l:VolumeLevel)=>projectVolumes(prepareVolumes([l],l.id),
+      {yaw:-45,elevation:74,dx:0,dy:0,zoom:1},700,420,l.id,false)[0];
+    const scene=project(JSON.parse(JSON.stringify(fixed)));
+    expect(scene.footprints.map(q=>q.length)).toEqual([12,4]);
+    expect(scene.liningInserts).toHaveLength(3);
+    expect(scene.serviceVoids).toHaveLength(6);
+    expect(courtPockets(sheet,fixed)).toBe(fixed);
+    expect(project({...fixed,slabRepairs:[level.footprints![0]]}).footprints).toHaveLength(6);
+  });
+  it.each(['stairs','access','furniture','uncertain','no print','scope'])('rejects %s',reason=>{
+    const {sheet,level,box,line}=fixture(1);
+    if(reason==='stairs')level.stairs!.push(box(457,212,496,263));
+    if(reason==='access')level.doors=[line(484,48,484,65)];
+    if(reason==='furniture')level.consoles=[box(345,71,360,87)];
+    if(reason==='uncertain')level.footprints!.splice(2,1);
+    if(reason==='no print')sheet.pixels.fill(0xffffffff);
+    if(reason==='scope')delete level.envelope;
+    expect(courtPockets(sheet,level)).toBe(level);
+  });
+});
