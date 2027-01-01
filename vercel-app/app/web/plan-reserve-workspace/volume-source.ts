@@ -1,3 +1,6 @@
+import {bedroomCasework} from './volume-bedroom-casework';
+import {fitBedroomWalls} from './volume-fit-bedroom-walls';
+import {twinBays} from './volume-twin-bays';
 import {partitionMemory} from "./volume-partition-memory";
 import {stairEvidence} from './volume-stair-evidence';
 import {linkReturns} from './volume-link-returns';
@@ -430,7 +433,11 @@ export async function sheetGeometry(
       const landings=outsideLanding(pixels,left,analysis.lines);
       const sides=wingReturns(pixels,slabDimensions(pixels,landings));
       const detailed=stairEvidence(pixels,turnFlight(pixels,terraceFronts(pixels,sides),analysis.lines),analysis.lines);
-      return checks.includes('furniture')?detailed:partitionMemory(pixels,detailed);
+      if(checks.includes('furniture'))return detailed;
+      const base=partitionMemory(pixels,detailed);
+      const fitted=fitBedroomWalls(pixels,bedroomCasework(pixels,base));
+      const recovered=twinBays(pixels,fitted,!checks.includes('sanitary'));
+      return recovered===fitted?base:recovered;
     };
     level={...finish(result.level,watch),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
