@@ -77,8 +77,8 @@ export function stairBay(n:VolumeLevel,{P,local,inside,ink,scale}:Frame):VolumeL
   edits.set(head.s,cross(cheek,head.r,lint,lint+5));
   for(const z of h)if(near(z.l,side.x)&&z.y>side.t&&z.y<=end.t+.1)
     edits.set(z.s,{a:P((cheek+outer)/2,z.y),b:P(z.r,z.y)});
-  const eyebrow=h.find(z=>near(z.l,0)&&near(z.r,lining.x)&&near(z.y,lining.t));
-  if(eyebrow)edits.set(eyebrow.s,cross(0,left,lint,lint+2));
+  const upperReturn=h.find(z=>near(z.l,0)&&near(z.r,lining.x)&&near(z.y,lining.t));
+  if(upperReturn)edits.set(upperReturn.s,cross(0,left,lint,lint+2));
   for(const z of v)if(z.x>outer&&near(z.t,head.y)&&z.b<end.t)
     edits.set(z.s,{...z.s,a:P(z.x,lint)});
   const stairs=n.stairs.map(q=>q===f.q?rect(left,firstStep,cheek,last):q);
@@ -126,7 +126,7 @@ export function stairBay(n:VolumeLevel,{P,local,inside,ink,scale}:Frame):VolumeL
           edits.set(tail.s,cross(tail.l,tail.r,rear,face));
           doors=n.doors?.map(s=>s===door?{...door,...cross(local(s.a).x,local(s.b).x,rear,face)}:s);
         }
-        for(const z of bands)guestMarks.push({kind:'shelf',ring:rect(z.l,face,z.r,face+3)});
+        for(const z of bands)guestMarks.push({kind:'shelf',ring:rect(z.l,face,z.r-1,face+3)});
       }
     }
   }
@@ -154,7 +154,17 @@ export function stairBay(n:VolumeLevel,{P,local,inside,ink,scale}:Frame):VolumeL
   // Bring the two three-panel tracks to the actual inner jambs. Carry
   // their thickness and the two return widths through the projection.
   const depth=track-y+3,axis=y+depth/2-1;
-  const center=divider.x,half=min(2,mid.w/3);
+  // Trace the neck separately from the partition. Some piers narrow
+  // before the track, and the innermost leaves then run on the inside.
+  const neck=(x:number)=>coverage(x,y-9,x,y-4)>26;
+  let l=divider.x,r=l;
+  while(l>divider.x-7&&neck(l-.25))l-=.25;
+  while(r<divider.x+7&&neck(r+.25))r+=.25;
+  const narrow=r-l>3&&r-l<8&&near((l+r)/2,divider.x,2)&&divider.h>25;
+  const center=narrow?(l+r)/2:divider.x,half=narrow?max(1.25,(r-l)/2-1.6):min(2,mid.w/3);
+  const shaded=(u:number,v:number)=>coverage(u,axis,v,axis);
+  const reversed=shaded(a.l+4,a.l+a.w*.25)>26&&shaded(a.r-a.w*.22,a.r-4)<8&&
+    shaded(b.l+4,b.l+b.w*.22)<8&&shaded(b.r-b.w*.25,b.r-4)>26;
   const flank=v.find(z=>near(z.x,0)&&near(z.b,y)&&near(z.t,head.y));
   const opposite=v.find(z=>near(z.x,w)&&near(z.b,y)&&near(z.t,head.y));
   // An outer pier may extend past the slab line. Carry its outside
@@ -164,19 +174,23 @@ export function stairBay(n:VolumeLevel,{P,local,inside,ink,scale}:Frame):VolumeL
   const lip=flank&&opposite&&pier&&posts.some(z=>near(z.l,pier.l,1)&&z.y<firstStep)&&
     coverage(pier.l,firstStep,pier.l,lo.y,1)>27?pier.l:0;
   if(flank&&opposite){
-    if(lip&&eyebrow)edits.set(eyebrow.s,cross(lip,left,lint,lint+2));
+    if(lip&&upperReturn)edits.set(upperReturn.s,cross(lip,left,lint,lint+2));
     edits.set(flank.s,vert(lip,lip?0.35:2.6,lint,lo.y));
     edits.set(opposite.s,vert(w-3,w,lint,hi.y));
   }
   edits.set(start.s,vert(lip,nearEdge,lo.y,axis+depth/2));
   edits.set(stop.s,vert(farEdge,w,hi.y,axis+depth/2));
-  edits.set(mid.s,vert(center-half,center+half,y,axis+depth/2));
-  edits.set(divider.s,vert(center-half,center+half,divider.t,y));
+  const shoulder=narrow?max(lo.y,hi.y):y;
+  edits.set(mid.s,vert(center-half,center+half,shoulder,axis+depth/2));
+  if(narrow){
+    const width=min(4,(r-l)/2+1);
+    edits.set(divider.s,vert(divider.x-width,divider.x+width,divider.t,shoulder));
+  }else edits.set(divider.s,vert(center-half,center+half,divider.t,y));
   const sliders=n.sliders.map(s=>{
     if(s!==a.source&&s!==b.source)return s;
     const first=s===a.source;
     return {...s,a:P(first?nearEdge:center+half,axis),b:P(first?center-half:farEdge,axis),
-      widthPct:depth*scale,stagger:first?1 as const:-1 as const};
+      widthPct:depth*scale,stagger:first!==reversed?1 as const:-1 as const};
   });
   const extend=(q:Point[])=>q.map(p=>{
     const z=local(p);return near(z.x,0)?P(lip,z.y):p;

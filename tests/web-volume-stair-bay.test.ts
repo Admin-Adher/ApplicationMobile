@@ -41,6 +41,15 @@ describe('stair and wet return',()=>{
     expect(local(m.sliders![0].a).x).toBeCloseTo(6);
     expect(local(m.sliders![1].b).x).toBeCloseTo(243);
   });
+  it('follows mirrored runners and a narrower centre post',()=>{
+    const m=stairBay(make(),{...frame,ink:(x,y)=>frame.ink(x,y)||
+      (y>300&&y<307&&x>123&&x<129)||(y>312&&y<314&&(x<52||x>192))});
+    expect(m.sliders?.map(s=>s.stagger)).toEqual([-1,1]);
+    const post=m.guestWallView![9],wall=m.guestWallView![11];
+    expect(post.widthPct!).toBeLessThan(wall.widthPct!);
+    expect(local(post.a).y).toBeCloseTo(local(wall.b).y);
+    expect(local(post.a).x-post.widthPct!*12).toBeCloseTo(local(m.sliders![0].b).x);
+  });
   it('keeps the paving with a measured projecting pier',()=>{
     const n=make();
     n.posts=[{...line(-2,20,10,20),square:true},{...line(-2,290,10,290),square:true}];
