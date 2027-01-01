@@ -1,7 +1,7 @@
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import type {VolumeLevel} from './volume-geometry';
 import type {Finish} from './volume-room-finish';
-export type FixtureFinish={finish:Finish;points:Point[]};
+export type FixtureFinish={finish:Finish;points:Point[];printed?:true};
 // Material regions only. Close verified access spans on a temporary grid,
 // then look for enclosed components containing corroborating furniture.
 export function fixtureFinishes(level:VolumeLevel):FixtureFinish[]{

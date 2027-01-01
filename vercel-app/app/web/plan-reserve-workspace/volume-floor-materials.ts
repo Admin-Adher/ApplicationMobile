@@ -119,7 +119,8 @@ export function paintFinishes(ctx:CanvasRenderingContext2D,f:ProjectedFloor,
     ctx.restore();
   };
   const inferred=new Map<Finish,Point[][]>();
-  for(const {points,finish} of f.fixtureZones??[]){
+  for(const {points,finish,printed} of f.fixtureZones??[]){
+    if(printed)continue;
     if(finish==='bath')baths.push(points);else {const group=inferred.get(finish)??[];group.push(points);inferred.set(finish,group);}
   }
   for(const [finish,paths] of inferred)paint(paths,finish);
@@ -127,6 +128,7 @@ export function paintFinishes(ctx:CanvasRenderingContext2D,f:ProjectedFloor,
     if(finish==='bath')baths.push(finishPoints??points);
     else if(finish)paint([finishPoints??points],finish);
   }
+  for(const zone of f.fixtureZones??[])if(zone.printed)paint([zone.points],zone.finish);
   // One grid across adjacent panels of a landing, clipped to the slab.
   if(f.walkways?.length)paint(f.walkways,'living');
   if(baths.length)paint(baths,'bath');
