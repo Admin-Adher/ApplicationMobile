@@ -1,3 +1,4 @@
+import {sideGlass} from './volume-side-glass';
 import {bridgeRails} from './volume-bridge-rails';
 import {flightView} from './volume-flight-view';
 import {landingGuard} from './volume-landing-guard';
@@ -1225,7 +1226,10 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);
       for(const [i,table] of tables.entries())mesh.diningTable(table,f.squareTables?.some(q=>
         q.every((p,j)=>p.x===f.tables[i][j].x&&p.y===f.tables[i][j].y)));
-      if(!cutaway)for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
+      for(const {a,b,glassDepth} of f.openings){
+        if(glassDepth)sideGlass(screen(a),screen(b),glassDepth*scale,Math.sin(f.tilt),cutaway,blue,mesh.strip);
+        else if(!cutaway)mesh.opening(screen(a),screen(b),gauge*scale);
+      }
       const cap=wallEnds([...f.doors,...f.passages,...f.halls,...f.sideAccess,...f.suiteAccess,...f.slidingAccess,
         ...f.sliders,...f.openings,...f.panelTracks],f.tilt,gauge*scale,f.walls);
       for(const {a,b,gauge:measured} of f.walls){

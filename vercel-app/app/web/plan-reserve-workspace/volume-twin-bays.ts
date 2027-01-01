@@ -1,3 +1,4 @@
+import {roomDetails} from './volume-room-details';
 import type {SheetPixels} from '../../../../lib/copilot/plan-extract-raster';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import type {VolumeLevel} from './volume-geometry';
@@ -308,7 +309,7 @@ export function twinBays(sheet:SheetPixels,level:Details,sanitary=true):VolumeLe
     result={...result,doors,sliders,structuralWalls:walls,nightstands,consoles,armchairs,bedroomInsets,deskLights,
       bedsideLights:lights,...(fittedBacks?{fittedBacks}:{}),...(fittings.length!==(result.fittings?.length??0)?{fittings,bathInsets,serviceVoids}:{})};
   }
-  return returnBay(sheet,result,sanitary);
+  return roomDetails(sheet,returnBay(sheet,result,sanitary));
 }
 
 // A single wide bed may face a console continuing a three-part fitted
