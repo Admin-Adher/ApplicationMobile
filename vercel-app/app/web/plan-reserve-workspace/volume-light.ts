@@ -325,9 +325,19 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     lintel(a,b,gauge);
   }
+  function singleTrack(a:Point,b:Point,gauge:number,cut:boolean){
+    const along=(f:number)=>({x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f});
+    const top=cut?.12:levels?.opening??.76;
+    const wood:RGB=blue?[141,167,202]:[155,115,78];
+    const edge:RGB=blue?[113,141,177]:[122,85,56];
+    strip(a,b,gauge*.67,0,.012,[136,139,145],[187,187,183]);
+    strip(a,b,gauge*.38,.012,top,wood,wood);
+    for(const t of [0,1])strip(along(t),along(t===0?.045:.955),gauge*.53,.012,top,edge,edge);
+    if(!cut)lintel(a,b,gauge);
+  }
   // An interior track is neither a facade bay nor a pair of solid
   // walls. Draw both leaves at rest on separate, parallel guides.
-  function track(a:Point,b:Point,gauge:number){
+  function track(a:Point,b:Point,gauge:number,cut=false){
     const dx=b.x-a.x,dy=(b.y-a.y)/sine,span=Math.hypot(dx,dy);
     if(!(span>.01))return;
     const frame:RGB=blue?[104,142,191]:[128,140,146];
@@ -335,7 +345,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const pos=(t:number,d:number)=>({x:a.x+dx*t-d*dy/span,y:a.y+sine*(dy*t+d*dx/span)});
     // Keep the two staggered runners legible from directly above. A
     // frame-coloured sill used to hide both offsets in the plan view.
-    const scale=levels?levels.opening/.845:1;
+    const scale=cut?.12/.845:levels?levels.opening/.845:1;
     strip(a,b,gauge*.58,0,.022*scale,frame,blue?[192,211,243]:[223,224,220]);
     for(const dir of [-1,1]){
       const at=(t:number)=>pos((dir<0?0:.49)+.51*t,dir*gauge*.14);
@@ -346,7 +356,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       const end=dir<0?1:0;
       strip(at(end),at(end===0?inset:1-inset),gauge*.28,.84*scale,.845*scale,frame,blue?[76,117,166]:[85,101,108]);
     }
-    lintel(a,b,gauge);
+    if(!cut)lintel(a,b,gauge);
   }
   function swing(a:Point,b:Point,gauge:number){
     const dx=b.x-a.x,dy=(b.y-a.y)/sine;
@@ -905,7 +915,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       panel([quadAt(q,0,a),quadAt(q,1,b-offset),quadAt(q,1,b),quadAt(q,0,a+offset)],at*1.1,at*1.4,steel,steel);
     }
   }
-  return {depth,railPixels,guestMark,platform,strip,bedside,lift:(q:Point[],cut:boolean,empty=false)=>liftCar(q,cut,panel,empty),casement:(a:Point,b:Point,gauge:number,cut:boolean,deep:boolean)=>revealWindow(a,b,gauge,sine,cut,blue,deep,strip),voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),tableLamp:(q:Point[],desk=false)=>readingLamp(q,panel,desk ? .818*.32 : bedsideRise({rise,nominalRise,elevation:profile})/rise,blue,detail),serviceModule,fitting,recyclingUnit,lining,wallDetail,liningInsert,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,sittingPiece,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
+  return {depth,railPixels,guestMark,platform,strip,bedside,lift:(q:Point[],cut:boolean,empty=false)=>liftCar(q,cut,panel,empty),casement:(a:Point,b:Point,gauge:number,cut:boolean,deep:boolean)=>revealWindow(a,b,gauge,sine,cut,blue,deep,strip),voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),tableLamp:(q:Point[],desk=false)=>readingLamp(q,panel,desk ? .818*.32 : bedsideRise({rise,nominalRise,elevation:profile})/rise,blue,detail),serviceModule,fitting,recyclingUnit,lining,wallDetail,liningInsert,wallPanel,bathDeck,post,track,singleTrack,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,sittingPiece,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -1382,11 +1392,16 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
             insideRoom({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2},deck));
           mesh.fixture(q.map(screen),kind,kind==='baths'?f.bathTaps[i]:undefined,inset||!!backing,!!backing,inset||builtIn);
         }
-      for(const {a,b} of f.panelTracks)mesh.track(screen(a),screen(b),gauge*scale);
+      for(const {a,b,panels} of f.panelTracks){
+        if(panels!==1){mesh.track(screen(a),screen(b),gauge*scale,cutaway&&panels===2);continue;}
+        // One closed sliding leaf, with no swing arc or duplicate lintel.
+        mesh.singleTrack(screen(a),screen(b),gauge*scale,cutaway);
+      }
       for(const {a,b} of f.swingPairs)mesh.swing(screen(a),screen(b),gauge*scale);
       // A recessed approach stays passable. Only a confirmed dressing
       // receives a lintel above its two runners.
       for(const {a,b} of f.slidingAccess){
+        if(f.panelTracks.some(t=>t.panels&&t.a.x===a.x&&t.a.y===a.y&&t.b.x===b.x&&t.b.y===b.y))continue;
         // Only show dressing runners when two distinct aisle fronts
         // flank the measured opening. Leave the entire passage clear.
         const sine=Math.sin(f.tilt);

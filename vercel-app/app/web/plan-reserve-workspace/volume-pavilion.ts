@@ -1,3 +1,4 @@
+import {suiteDetails} from './volume-suite-details';
 import type {SheetPixels} from '../../../../lib/copilot/plan-extract-raster';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import type {VolumeLevel} from './volume-geometry';
@@ -76,6 +77,7 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
   if(lines.length>800||lines.some(s=>!valid(s.a)||!valid(s.b)))return n;
   for(const set of [rings,decks,beds,baths,wardrobes,n.basins,n.toilets,n.headboardBackings,n.stairs])
     if(set&&(set.length>100||set.some(q=>q.length!==4||!q.every(valid))))return n;
+  const frames:Parameters<typeof suiteDetails>[1][]=[];
   const wingFloors:NonNullable<VolumeLevel['wingFloors']>=[];
   const edits=new Map<Wall,Wall>(),extra:Wall[]=[],pads=new Map<Point[],Point[][]>();
   const posts=[...n.posts??[]];
@@ -230,6 +232,7 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
     if(!patches.length||patches.length>119)continue;
     patches.push({points:[deck[0],deck[3],deck[2],deck[1]],finish:'terrace',localGrid:true,printed:true});
     for(const post of piers)if(!posts.some(t=>hypot(post.a.x-t.a.x,(post.a.y-t.a.y)*aspect)<scale*10))posts.push(post);
+    frames.push({local,P,inside,ink,scale});
     wingFloors.push({outline,patches});
     for(const a of axes){
       const q=box([a.wall.a,a.wall.b]);
@@ -269,8 +272,9 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
       runs![i]={...run,steps:run.steps-skip};
     });
   }
-  return wingFloors.length?{...n,wingFloors,posts,guestWallView:[...walls.map(a=>edits.get(a)??a),...extra],
+  const result:VolumeLevel=wingFloors.length?{...n,wingFloors,posts,guestWallView:[...walls.map(a=>edits.get(a)??a),...extra],
     headboardBackings:n.headboardBackings?.flatMap(q=>pads.get(q)??[q]),stairs,stairRuns:runs}:n;
+  return frames.reduce(suiteDetails,result);
 }
 
 // A square requires a dark rim on all four sides and an intermediate
