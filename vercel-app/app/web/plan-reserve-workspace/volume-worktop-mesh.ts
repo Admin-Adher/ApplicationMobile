@@ -215,14 +215,15 @@ export function worktopRenderer({width,height,sine,rise,unit,detail,blue,levels,
         gauge*.033,service,fine);
     }
   }
-  function fittedVanity(q:Point[],kind:'vanityDouble'|'vanityRight'|'vanitySingle',cabinet?:Point[]){
+  function fittedVanity(q:Point[],kind:'vanityDouble'|'vanityRight'|'vanitySingle',cabinet?:Point[],basinSpan?:[number,number]){
     if(!valid(q)||!valid(cabinet??q)||!visible(cabinet??q))return;
     vanity(cabinet??q,false,true,undefined,false,!!cabinet);
     const double=kind==='vanityDouble',right=kind==='vanityRight';
-    const radius=double?.10:right?.13:.18;
+    const measured=right&&basinSpan&&basinSpan[0]>.04&&basinSpan[1]<.96&&basinSpan[1]-basinSpan[0]>.12?basinSpan:undefined;
+    const radius=measured?(measured[1]-measured[0])/2:double?.10:right?.13:.18;
     const base=levels?.counter??.80*unit,top=levels?.basinRim??.88*unit;
     const high=Math.min(1,top+.10*wet);
-    for(const x of double?[.27,.77]:[right?.73:.5]){
+    for(const x of double?[.27,.77]:[measured?(measured[0]+measured[1])/2:right?.73:.5]){
       basin(subQuad(q,x-radius,.36,x+radius,.89),'basins',true,false,true,true);
       const gauge=Math.min(span(q[0],q[1])*radius,span(q[0],q[3])*.5);
       tap(quadAt(q,x,.075),quadAt(q,x,.51),base,high,top+(high-top)*.54,

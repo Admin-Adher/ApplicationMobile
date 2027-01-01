@@ -8,9 +8,9 @@ import {wetStructure} from './volume-wet-structure';
 import {resolveServiceConflicts} from './volume-service-conflicts';
 
 const kinds=['closetBay','bathTub','vanitySingle','vanityDouble','vanityRight','shower','bidetBowl','wcBowl','washBasin','shirtPress','collarPress','formFinisher','trouserFinisher','frontUnit',
-  'diningRound','diningRect','paddedSeat','diningSquare','diningChair','deckSeat','deckChair','roundStand','bedStand','conveyor','cart','stand','desk','press','machine','drain','sink','worktop','monitor','chair','rack'] as const;
+  'diningRound','diningRect','paddedSeat','diningSquare','diningChair','deckSeat','deckChair','roundStand','bedStand','conveyor','cart','stand','desk','press','machine','washer','drain','sink','worktop','monitor','chair','rack'] as const;
 export type FittingKind=typeof kinds[number];
-export type Fitting={kind:FittingKind;ring:Point[];room:string;backReach?:number;showerFloor?:Point[];showerBacking?:[number,number]};
+export type Fitting={kind:FittingKind;ring:Point[];room:string;backReach?:number;basinSpan?:[number,number];showerFloor?:Point[];showerBacking?:[number,number]};
 type Room=PlanFeature&{polygon:Point[]};
 type Item=Omit<Fitting,'room'>;
 const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -102,7 +102,7 @@ function allowed(kind:FittingKind,label:string){
     case 'roundStand':return terrace||bedroom||/\b(SALA|SEJOUR|LIVING)\b/.test(s);
     case 'paddedSeat':case 'bedStand':return bedroom;
     case 'frontUnit':case 'shirtPress':case 'collarPress':case 'formFinisher':case 'trouserFinisher':
-    case 'cart':case 'press':case 'machine':case 'conveyor':return laundry;
+    case 'cart':case 'press':case 'machine':case 'washer':case 'conveyor':return laundry;
     case 'stand':return laundry||storage;
     case 'desk':return laundry||office||storage;
     case 'monitor':case 'chair':return office;

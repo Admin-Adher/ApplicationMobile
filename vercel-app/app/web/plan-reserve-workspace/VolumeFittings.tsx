@@ -22,6 +22,7 @@ const label:Record<FittingKind,[string,string,string]>={
   collarPress:['Presse à cols et poignets probable','Likely collar and cuff press','Probable prensa de cuellos y puños'],
   formFinisher:['Mannequin de finition probable','Likely form finisher','Probable maniquí de acabado'],
   trouserFinisher:['Tendeur de pantalons probable','Likely trouser finisher','Probable tensor de pantalones'],
+  washer:['Lave-linge','Washing machine','Lavadora'],
   frontUnit:['Machine à porte frontale · cycle à confirmer','Front-opening machine · cycle unknown','Máquina de puerta frontal · ciclo por confirmar'],
   diningRect:['Table rectangulaire','Rectangular table','Mesa rectangular'],
   paddedSeat:['Fauteuil rembourré probable','Likely upholstered seat','Probable sillón tapizado'],

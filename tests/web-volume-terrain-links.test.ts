@@ -1,5 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import type {VolumeLevel} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
+import {poolPlans} from '../vercel-app/app/web/plan-reserve-workspace/volume-pool-plans';
 import {turnFlight} from '../vercel-app/app/web/plan-reserve-workspace/volume-turn-flight';
 import {linkReturns} from '../vercel-app/app/web/plan-reserve-workspace/volume-link-returns';
 const p=(x:number,y:number)=>({x:x/20,y:y*100/1333});
@@ -11,6 +12,21 @@ function sheet(){
   return {pixels,width:2000,height:1333};
 }
 describe('Registered landing geometry',()=>{
+  it('requires a separate return stroke and independent dashed evidence',()=>{
+    const scan=sheet(),lines:[number,number,string][]=[[1,1,'NIVEL 02'],[1,2,'MAQUINAS,'],[1,3,'REJILLA DE']];
+    const draw=(x:number,y:number,u:number,v:number)=>{
+      for(let j=0;j<=Math.max(u-x,v-y);j++)scan.pixels[(y+(x===u?j:0))*2000+x+(y===v?j:0)]=0xff000000;
+    };
+    for(const y of [640,689])draw(406,y,534,y);
+    for(const x of [406,534])draw(x,640,x,689);
+    expect(poolPlans(scan,level,lines)).toBe(level);
+    draw(503,640,503,689);
+    const out=poolPlans(scan,level,lines);
+    expect(out.terracePools).toHaveLength(1);
+    expect(out.plantRoomsBelow).toBeUndefined();
+    expect(poolPlans(scan,out,lines)).toBe(out);
+    expect(level.terracePools).toBeUndefined();
+  });
   it('ignores a stair callout without corroborating tread strokes',()=>{
     expect(turnFlight(sheet(),level,[[20,30,'ESCALERA TIPO'],[15,16,'E01'],[45,44,'1C-C']])).toBe(level);
   });

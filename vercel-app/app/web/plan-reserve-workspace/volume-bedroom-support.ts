@@ -70,9 +70,11 @@ export function bedroomSupport(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
     const z=round(edge[j].y),height=z-y;
     if(height<76||height>140||edge[j+1].y-z<38)continue;
     const notch=bounds(edge.slice(i,j+1));
+    let corner=j-1;
+    while(corner>i+1&&edge[corner].x>notch.l+1&&edge[corner].x<x&&Math.abs(edge[corner].y-z)<=1.2)corner--;
     if(x-notch.l<19||x-notch.l>35||notch.t<y-3||notch.b>z+.5||
-       edge[j-1].x>notch.l+1||edge[j-2].x>notch.l+1||
-       edge[j-1].y-edge[j-2].y<.85*height)continue;
+       edge[corner].x>notch.l+1||edge[corner-1].x>notch.l+1||
+       edge[corner].y-edge[corner-1].y<.85*height)continue;
     const owners=rooms.filter(r=>roomFinish(r.label)==='bedroom'&&insideRoom(r,r.polygon!)&&
       x-px(r).x>50&&x-px(r).x<145&&px(r).y>y&&px(r).y<z);
     if(owners.length!==1)continue;

@@ -106,7 +106,7 @@ export function paintFinishes(ctx:CanvasRenderingContext2D,f:ProjectedFloor,
     ctx.fillStyle=style.color;
     ctx.fill(shape);
     if(!moving&&pitch*sine/style.rows>=3.5&&Number.isFinite(pitch)){
-      const frame=finish==='bath'?frameBounds(paths.flat(),sine,f.finishAxis):finishFrame(paths[0],sine);
+      const frame=paths.length>1||finish==='bath'?frameBounds(paths.flat(),sine,f.finishAxis):finishFrame(paths[0],sine);
       const tile=frame&&sample(finish),pattern=tile&&ctx.createPattern(tile,'repeat');
       if(frame&&pattern){
         const {a,cos,sin,left,right,top,bottom}=frame,s=pitch/size;
@@ -118,9 +118,16 @@ export function paintFinishes(ctx:CanvasRenderingContext2D,f:ProjectedFloor,
     }
     ctx.restore();
   };
+  const inferred=new Map<Finish,Point[][]>();
+  for(const {points,finish} of f.fixtureZones??[]){
+    if(finish==='bath')baths.push(points);else {const group=inferred.get(finish)??[];group.push(points);inferred.set(finish,group);}
+  }
+  for(const [finish,paths] of inferred)paint(paths,finish);
   for(const {points,finishPoints,finish} of f.rooms){
     if(finish==='bath')baths.push(finishPoints??points);
     else if(finish)paint([finishPoints??points],finish);
   }
+  // One grid across adjacent panels of a landing, clipped to the slab.
+  if(f.walkways?.length)paint(f.walkways,'living');
   if(baths.length)paint(baths,'bath');
 }
