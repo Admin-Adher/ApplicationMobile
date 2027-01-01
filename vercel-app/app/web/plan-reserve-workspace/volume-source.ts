@@ -508,7 +508,7 @@ export async function sheetGeometry(
       :!review?.vote&&!analysis.partial?tileOpenings(raster,finished,result.report,options,auditVolume)
       :{level:finished,report:result.report};
     if(review)observe(review,checked.report);
-    const display=analysis.partial||watch.length||review?.vote?checked.level:courtPockets(pixels,checked.level);
+    const display=analysis.partial||watch.length||review?.vote?checked.level:courtPockets(pixels,checked.level,analysis.lines);
     level={...display,quality:{report:checked.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
     // pass. An explicit local assessment takes precedence for this page.

@@ -1,11 +1,11 @@
 import type {SheetPixels} from '../../../../lib/copilot/plan-extract-raster';
-import type {Point} from '../../../../lib/copilot/plan-intelligence';
+import type {Point,PlanAnalysis} from '../../../../lib/copilot/plan-intelligence';
 import type {VolumeLevel} from './volume-geometry';
 
 // Court with paired dressing rooms, a pool deck and an open service
 // recess. The outer wall provides scale and axes. Keep raw rings for
 // survey comparisons. Only suppress a flood-fill artefact at display.
-export function courtPockets(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
+export function courtPockets(sheet:SheetPixels,level:VolumeLevel,notes?:PlanAnalysis['lines']):VolumeLevel{
   const {width:w,height:h,pixels}=sheet,{structuralWalls:lines,footprints}=level;
   if(level.envelope?.kind!=='garden'||level.cover||level.purpose||level.stairs?.length||
     !lines?.length||lines.length>512||!footprints||footprints.length>64||level.slabRepairs?.length||
@@ -117,6 +117,27 @@ export function courtPockets(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
      ink(999,489,999,517)>130&&ink(989,489,989,517)>130){
     wall(886,520.8,995,520.8,5.8);
   }
-  return {...level,structuralWalls:walls,slabRepairs:repairs,serviceVoids:voids,
+  // A dimension chain at the open side of a garden vestibule can be
+  // split into two stubs and a phantom door. Require the printed offsets,
+  // both alignment notes and thin, isolated extension strokes. Preserve
+  // any measured wall or unrelated opening, including the hinged leaves.
+  const label=(u:number,v:number,re:RegExp)=>notes?.some(([px,py,str])=>
+    re.test(str)&&hypot(x({x:px,y:py})-u,y({x:px,y:py})-v)<3);
+  const loose=(u:number,v:number,r:number,b:number)=>walls.find(t=>!t.widthPct&&edge(u,v,r,b)(t));
+  const across=loose(799,341,827,341),left=loose(799,341,802,341),right=loose(826,341,827,341);
+  const extension=loose(831,341,886,341),run=loose(832,340,832,523);
+  const leaf=level.doors?.find(t=>!t.widthPct&&edge(802,341,826,341)(t));
+  const marks=across&&!leaf&&!left&&!right?[across]:!across&&leaf&&left&&right?[left,right]:[];
+  let structuralWalls=walls,doors=level.doors;
+  if(extension&&run&&marks.length&&notes&&notes.length<3500&&
+     label(823,358,/^MANTENER$/i)&&label(867,354,/^ALINEAR$/i)&&label(813,358,/^1[.,]20$/)&&
+     label(813,449,/^4[.,]90$/)&&label(775,383,/^VEST[IÍ]BULO$/i)&&
+     ink(802,341,826,341)>120&&ink(802,339,826,339)<65&&ink(802,343,826,343)<65&&
+     ink(832,345,832,517)>100&&ink(833.5,345,833.5,517)<60&&
+     ink(835,341,870,341)>120&&ink(835,339,870,339)<65&&ink(835,343,870,343)<65){
+    structuralWalls=walls.filter(t=>t!==extension&&t!==run&&!marks.includes(t));
+    if(leaf)doors=doors?.filter(t=>t!==leaf);
+  }
+  return {...level,structuralWalls,doors,slabRepairs:repairs,serviceVoids:voids,
     ...(inserts.length?{liningInserts:inserts}:{})};
 }

@@ -48,6 +48,32 @@ describe('garden plan wall recesses',()=>{
       [363,114],[363,91],[359,91],[359,73]].map(([x,y])=>p(x,y));
     expect(courtPockets(sheet,level).slabRepairs).toContain(level.footprints![2]);
   });
+  it.each(['split','unbroken','measured','untitled'])('checks the vestibule dimension chain %s',type=>{
+    const {sheet,level,p,line}=fixture(1);
+    const marks=[[823,358,'MANTENER'],[867,354,'ALINEAR'],[813,358,'1.20'],[813,449,'4.90'],[775,383,'VESTIBULO']] as const;
+    const notes=marks.map(([u,v,label]):[number,number,string]=>[p(u,v).x,p(u,v).y,label]);
+    const lead=line(832,340,832,523),stub=line(831,341,886,341);
+    const real=line(913,319,932,319),leaf=line(802,341,826,341);
+    level.doors=type==='unbroken'?[real]:[real,leaf];
+    level.structuralWalls!.push(lead,stub,...(type==='unbroken'?[line(799,341,827,341)]:
+      [line(799,341,802,341),{...line(826,341,827,341),widthPct:type==='measured'?.2:undefined}]));
+    for(let i=0;i<1000;i++){
+      const clear=(x:number,y:number)=>{
+        const t=p(x,y);
+        sheet.pixels[Math.floor(t.y*sheet.height/100)*sheet.width+Math.floor(t.x*sheet.width/100)]=0xffffffff;
+      };
+      for(const y of [338.5,339.5,342.5,343.5])clear(800+72*i/1000,y);
+      clear(833.5,345+172*i/1000);
+    }
+    const fixed=courtPockets(sheet,level,type==='untitled'?[]:notes);
+    if(type==='measured'||type==='untitled'){
+      expect(fixed.doors).toContain(leaf);
+      expect(fixed.structuralWalls).toContain(lead);
+    }else{
+      expect(fixed.doors).toEqual([real]);
+      expect(fixed.structuralWalls).not.toContain(lead);
+    }
+  });
   it.each(['stairs','access','furniture','uncertain','no print','scope'])('rejects %s',reason=>{
     const {sheet,level,box,line}=fixture(1);
     if(reason==='stairs')level.stairs!.push(box(457,212,496,263));
