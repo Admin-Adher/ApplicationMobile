@@ -366,10 +366,32 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       }
     }
   }
-  function slider(a:Point,b:Point,gauge:number,panels?:number) {
+  function slider(a:Point,b:Point,gauge:number,panels?:number,stagger?:1|-1,low=false) {
     // Slider tracks, unlike a punched window, run down to the floor.
     const glass:RGB=blue?[188,212,247]:[214,225,230],frame:RGB=[132,141,150];
     const along=(f:number)=>({x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f});
+    if(stagger&&(panels===2||panels===4)){
+      const dx=b.x-a.x,dy=(b.y-a.y)/sine,len=Math.hypot(dx,dy);
+      if(len<.01)return;
+      const pitch=gauge/panels;
+      const end=Math.min(.08,Math.max(.5,pitch*.45)/len);
+      strip(a,b,gauge,0,.016,frame,frame);
+      if(!low)strip(a,b,gauge,.91,1);
+      for(let i=0;i<panels;i++){
+        const d=(i-(panels-1)/2)*pitch*stagger;
+        const at=(t:number)=>{
+          const q=along(t);
+          return {x:q.x-dy*d/len,y:q.y+dx*d*sine/len};
+        };
+        strip(at(0),at(1),pitch*.38,.016,.028,frame,frame);
+        const x=i/panels,y=(i+1)/panels;
+        strip(at(x),at(y),pitch*.5,.028,low?.06:.91,glass,glass);
+        strip(at(x),at(x+end),pitch*.78,.028,low?.07:.91,frame,frame);
+        strip(at(y-end),at(y),pitch*.78,.028,low?.07:.91,frame,frame);
+        if(!low)strip(at(x),at(y),pitch*.8,.875,.91,frame,frame);
+      }
+      return;
+    }
     strip(a,b,gauge*.28,0,.91,glass,glass);
     strip(a,b,gauge*.84,0,.05,frame,frame);
     strip(a,b,gauge*.7,.866,.91,frame,frame);
@@ -1022,6 +1044,18 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         ctx.shadowBlur=scale*clamp(rise*.3,3,18);
         ctx.shadowColor='rgba(36,48,54,.24)';ctx.fillStyle='#8b9698';ctx.fill(slab,'evenodd');
       }
+      for(const outlet of f.roofOutlets??[]){
+        const size=clamp(f.finishUnit*.15,1.6,10);
+        ctx.save();
+        ctx.shadowColor='transparent';
+        ctx.clip(surface,'evenodd');
+        ctx.translate(outlet.x,outlet.y);ctx.scale(1,Math.sin(f.tilt));
+        ctx.lineWidth=Math.max(.6,size*.19);
+        ctx.strokeStyle='#4b6269';ctx.fillStyle='#e2ebeb';
+        ctx.beginPath();ctx.arc(0,0,size,0,Math.PI*2);ctx.fill();ctx.stroke();
+        ctx.fillStyle='#46606b';ctx.beginPath();ctx.arc(0,0,size*.51,0,Math.PI*2);ctx.fill();
+        ctx.restore();
+      }
       ctx.restore();
     }
     if(f.cover){
@@ -1232,9 +1266,10 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         }
       }
       // A measured slider and its solid return share both faces at every zoom.
-      for(const {a,b,panels,gauge:measured,frameCut} of f.sliders){
+      for(const {a,b,panels,gauge:measured,frameCut,stagger} of f.sliders){
         const thickness=measured?Math.max(.75,measured*scale):gauge*scale*(cutaway?.72:1);
-        if(cutaway&&frameCut){
+        if(stagger)mesh.slider(screen(a),screen(b),thickness,panels,stagger,cutaway);
+        else if(cutaway&&frameCut){
           mesh.strip(screen(a),screen(b),thickness,0,.04,[133,146,153],[201,214,220]);
           mesh.strip(screen(a),screen(b),thickness*.29,.04,.055,[133,146,153],[114,135,145]);
         }else if(cutaway)mesh.strip(screen(a),screen(b),thickness,0,.12);

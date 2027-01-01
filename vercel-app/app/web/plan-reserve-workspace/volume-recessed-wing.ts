@@ -1,3 +1,4 @@
+import {dimensionSpan,shadedApron} from './volume-glazed-rim';
 import type {SheetPixels} from '../../../../lib/copilot/plan-extract-raster';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import {insideRoom,type VolumeLevel} from './volume-geometry';
@@ -237,7 +238,7 @@ function repairWing(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
 
 // A twin bedroom can inherit the four leaves of the adjacent kitchen.
 // Check the two tracks, both beds and the narrow partition behind the desk.
-export function doubleFront(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
+export function doubleFront(sheet:SheetPixels,level:VolumeLevel,lines:[number,number,string][]=[]):VolumeLevel {
   const {sliders,beds,kitchens,structuralWalls:walls}=level;
   const {width:w,height:h,pixels}=sheet;
   if(level.purpose||level.cover||level.measuredFloors||!sliders?.length||sliders.length>64||
@@ -280,10 +281,34 @@ export function doubleFront(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
     const left=(e:WallTrace)=>local(e.a).x<local(e.b).x?e.a:e.b;
     const high=(e:WallTrace)=>local(e.a).y<local(e.b).y?e.a:e.b;
     const joint=local(high(join)),base=local(left(sill)),edge=local(left(end)===end.a?end.b:end.a);
-    line(joint.x,joint.y,edge.x,joint.y,2);
-    line(edge.x,joint.y,edge.x,edge.y,4);
+    const detail=(level.rails?.length??0)<=195&&stroke(1,-7,275,-7)&&stroke(278,-18,278,-5)&&stroke(286,-16,286,-5)
+      &&stroke(0,7,177,7)&&stroke(186,2,275,2);
+    const rails=[...level.rails??[]];
+    const lip=(x:number,y:number,r:number,s:number,width:number)=>
+      rails.push({a:p(x,y),b:p(r,s),lip:true,widthPct:width*scale*100/w});
+    const leftFace=joint.x+(join.widthPct??0)*w/(200*scale);
+    const startX=detail&&Math.abs(leftFace)<1?leftFace:0;
+    const span=detail&&stroke(2,20,177,20)?dimensionSpan(lines,level,local,p):undefined;
+    const endX=span?startX+span:180;
+    const outside=local(left(rim)===rim.a?rim.b:rim.a);
+    const apron=detail?shadedApron({ink,p},outside.x,joint.y-2,level):undefined;
+    const exterior=apron&&!(level.roofPatches??[]).some(r=>insideRoom(apron.patch[1],r)||
+      insideRoom(apron.patch[0],r))&&!(level.footprints??[]).some(r=>insideRoom(apron.patch[1],r));
+    if(detail){
+      // A horizontal plan alone does not establish a full-height opaque
+      // wall outside the tracks. Show the two outlines at slab level.
+      lip(joint.x,joint.y,edge.x,joint.y,2);
+      lip(0,-7,278,-7,1.3);
+      lip(278,joint.y,278,-4,2);
+      lip(278,-4,edge.x,-4,2);
+      lip(edge.x,joint.y,edge.x,0,2);
+      line(edge.x,0,edge.x,edge.y,4);
+    }else{
+      line(joint.x,joint.y,edge.x,joint.y,2);
+      line(edge.x,joint.y,edge.x,edge.y,4);
+    }
     line(278,0,edge.x,0,4);
-    line(180,0,185,0,3);
+    line(endX,0,185,0,3);
     line(181.5,0,181.5,14.5,3);
     line(base.x,14.5,181.5,14.5,3);
     line(base.x,14.5,base.x,base.y,3);
@@ -330,8 +355,17 @@ export function doubleFront(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
         doors.push({a:p(242.5,y),b:p(259.5,y),widthPct:2.5*scale*100/w});
       }
     }
+    const track=(direction:number,width:number)=>({
+      stagger:(direction>0?1:-1) as 1|-1,widthPct:width*scale*100/w,
+    });
+    const reverse=a!==wide.a;
     return {...level,structuralWalls:next,serviceVoids,doors,
-      sliders:sliders.map(q=>q!==short?q:{...q,a:p(start?185:278,0),b:p(start?278:185,0),panels:2})};
+      ...(detail?{rails}:{}),
+      ...(exterior?{roofPatches:[...level.roofPatches??[],apron.patch],
+        ...(apron.drain?{roofOutlets:[...level.roofOutlets??[],apron.drain]}:{})}:{}),
+      sliders:sliders.map(q=>q===wide&&detail?
+        {...q,a:p(reverse?endX:startX,2),b:p(reverse?startX:endX,2),...track(hand,8)}:
+        q!==short?q:{...q,a:p(start?185:278,0),b:p(start?278:185,0),panels:2,...(detail?track(-hand,4):{})})};
   }
   return level;
 }
