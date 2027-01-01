@@ -246,7 +246,7 @@ export function doubleFront(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
   const {min,max,hypot}=Math;
   for(const wide of sliders)for(const a of [wide.a,wide.b])for(const hand of [1,-1]){
     if(wide.panels!==4)continue;
-    const {p,local,scale,ink,count}=frame(sheet,{a,b:a===wide.a?wide.b:wide.a},hand,180);
+    const {p,local,scale,ink,count,swing}=frame(sheet,{a,b:a===wide.a?wide.b:wide.a},hand,180);
     if(!(scale>.62&&scale<2.6))continue;
     const near=(q:Point,x:number,y:number,t=3)=>{const r=local(q);return hypot(r.x-x,r.y-y)<t;};
     const matches=(e:WallTrace,x:number,y:number,r:number,s:number,t=3)=>
@@ -260,8 +260,9 @@ export function doubleFront(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
     const find=(x:number,y:number,r:number,s:number,t=3)=>walls.find(q=>matches(q,x,y,r,s,t));
     const rim=find(62,-21,291,-21,5),spine=find(179,46,186,225,4),back=find(185,0,183,130,4);
     const outer=find(287,35,287,149,4),top=find(288,-4,288,33),overlap=find(287,10,286,83,4);
+    const full=find(288,1,287,149,4);
     const join=find(-2,-21,-2,10),sill=find(167,135,202,135),end=find(287,137,231,136,4);
-    if(!rim||!spine||!back||!outer||!top||!overlap||!join||!sill||!end)continue;
+    if(!rim||!spine||!back||!(full||outer&&top&&overlap)||!join||!sill||!end)continue;
     const crosses=(e:WallTrace)=>{
       const i=local(e.a),j=local(e.b);
       return max(i.x,j.x)>164&&min(i.x,j.x)<186&&max(i.y,j.y)>3&&min(i.y,j.y)<133;
@@ -272,7 +273,7 @@ export function doubleFront(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
       [-2,-1.5,-1,-.5,0,.5,1,1.5,2].some(d=>ink(x+t*(r-x)+(x===r?d:0),y+t*(s-y)+(y===s?d:0))>80))>=15;
     if(!stroke(167,15,167,134)||!stroke(167,14,181,14)||!stroke(184,4,184,132)||
       !stroke(286,10,286,130)||!stroke(0,-22,62,-22)||!stroke(188,0,278,0))continue;
-    const removed=new Set([rim,spine,back,outer,top,overlap]);
+    const removed=new Set([rim,spine,back,outer,top,overlap,full]);
     const next=walls.filter(q=>!removed.has(q));
     const line=(x:number,y:number,r:number,s:number,width:number)=>
       next.push({a:p(x,y),b:p(r,s),widthPct:width*scale*100/w});
@@ -294,7 +295,42 @@ export function doubleFront(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
       [p(base.x+1.5,16),p(183,16),p(183,46),p(base.x+1.5,46)],
       [p(base.x+1.5,46),p(178,46),p(178,base.y-1),p(base.x+1.5,base.y-1)]];
     const start=left(short)===short.a;
-    return {...level,structuralWalls:next,serviceVoids,
+    let doors=level.doors;
+    // The landing below a paired frontage may lead to another suite.
+    // Require all three door swings independently of the glazing evidence.
+    const divider=find(233,280,233,357,4),floor=find(229,351,285,349,4);
+    const jamb=find(230,238,230,258,4),landing=find(230,245,283,245,4);
+    const inLower=(e:WallTrace)=>{
+      const i=local(e.a),j=local(e.b);
+      return max(i.x,j.x)>164&&min(i.x,j.x)<280&&max(i.y,j.y)>252&&min(i.y,j.y)<346;
+    };
+    if(doors&&doors.length<190&&divider&&floor&&jamb&&landing&&
+      ![doors,level.openings,level.passages,level.halls,level.slidingAccess,level.thresholds,sliders]
+        .some(bank=>bank?.some(inLower))&&
+      !walls.some(e=>e!==divider&&e!==jamb&&inLower(e))&&
+      swing(228.5,258.5,-24.5,24.5)&&swing(242.5,275,17,-17)&&swing(242.5,321.5,17,17)&&
+      stroke(166,260,166,344)&&stroke(183,264,183,341)&&stroke(170,261,201,261)&&
+      stroke(261,275,281,275)&&stroke(261,322,281,322)&&stroke(186,344,201,344)&&stroke(186,356,201,356)){
+      next.splice(next.indexOf(divider),1);
+      const bottom=local(left(floor)),upper=local(high(jamb)===jamb.a?jamb.b:jamb.a);
+      line(166,260,203.5,260,3);
+      line(166,260,166,362,3);
+      line(166,362,183,362,3);
+      line(183,261,183,362,3);
+      line(183,344,202,344,3);
+      line(202,344,202,356,3);
+      line(202,356,183,356,3);
+      serviceVoids.push([p(167.5,262),p(181.5,262),p(181.5,360),p(167.5,360)]);
+      line(upper.x,upper.y,232,284,5);
+      line(232,309,bottom.x,bottom.y,5);
+      doors=[...doors,{a:p(203.5,258.5),b:p(upper.x,upper.y),widthPct:2*scale*100/w}];
+      for(const y of [275,321.5]){
+        line(232,y,242.5,y,3);
+        line(259.5,y,283,y,3);
+        doors.push({a:p(242.5,y),b:p(259.5,y),widthPct:2.5*scale*100/w});
+      }
+    }
+    return {...level,structuralWalls:next,serviceVoids,doors,
       sliders:sliders.map(q=>q!==short?q:{...q,a:p(start?185:278,0),b:p(start?278:185,0),panels:2})};
   }
   return level;
