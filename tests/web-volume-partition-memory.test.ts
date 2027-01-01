@@ -19,6 +19,17 @@ function scene(angle=0,withCore=true){
 }
 
 describe('closed millwork and short partitions',()=>{
+  it('connects a recess to an inked pier and preserves a clear gap',()=>{
+    for(const filled of [true,false]){
+      const {sheet,level,point}=scene();
+      level.structuralWalls!.push({a:point(107,35),b:point(107,105)});
+      if(filled)for(let y=60;y<81;y++)sheet.pixels.fill(0xff777777,220*y+103,220*y+107);
+      const out=partitionMemory(sheet,level);
+      expect(out.serviceVoids).toHaveLength(1);
+      expect(out.structuralWalls!.some(w=>(w.widthPct??0)*sheet.width/100>4)).toBe(filled);
+      expect(partitionMemory(sheet,out)).toBe(out);
+    }
+  });
   it.each([0,.27,-.19])('uses local axes and preserves unrelated holes at %s radians',angle=>{
     const {sheet,level}=scene(angle);
     const out=partitionMemory(sheet,level);

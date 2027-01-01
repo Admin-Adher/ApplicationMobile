@@ -70,6 +70,7 @@ export function partitionMemory(sheet:SheetPixels,level:VolumeLevel):VolumeLevel
     }
     return inside;
   };
+  const excluded=new Set<Point[]>();
   const slab=(p:Point)=>level.footprints!.reduce((v,q)=>v!==(!excluded.has(q)&&contains(q,pct(p))),false);
   const accessories=level as VolumeLevel&{liftWells?:Point[][];liftCars?:Point[][];terracePools?:Point[][]};
   const fixed=[level.beds,level.consoles,level.nightstands,level.wardrobes,level.stairs,level.serviceVoids,
@@ -95,7 +96,6 @@ export function partitionMemory(sheet:SheetPixels,level:VolumeLevel):VolumeLevel
   // Some slab outlines follow the blank centres of fitted modules.
   // Restore only small, entirely nested holes inside an evidenced bank
   // or its aisle, away from known circulation and vertical equipment.
-  const excluded=new Set<Point[]>();
   const runs:{p:Point;v:Point;half:number;back:Point;depth:number;u:number}[]=[];
   const restore=(p:Point,v:Point,half:number,d:number,u:number)=>{
     for(const ring of level.footprints!){
@@ -125,8 +125,8 @@ export function partitionMemory(sheet:SheetPixels,level:VolumeLevel):VolumeLevel
     const gap=(i:number)=>dot(sub(group[i].center,group[i-1].center),run)-
       (Math.max(group[i].dx,group[i].dy)+Math.max(group[i-1].dx,group[i-1].dy))/2;
     let left=group.indexOf(cell),right=left;
-    while(left>0&&gap(left)>-.7*u&&gap(left)<3.1*u)left--;
-    while(right+1<group.length&&gap(right+1)>-.7*u&&gap(right+1)<3.1*u)right++;
+    while(left>0&&gap(left)>-.7*u&&gap(left)<4.4*u)left--;
+    while(right+1<group.length&&gap(right+1)>-.7*u&&gap(right+1)<4.4*u)right++;
     if(left===right||right-left>4)continue;
     const row=group.slice(left,right+1);
     const low=dot(sub(row[0].center,p),run)-Math.max(row[0].dx,row[0].dy)/2;
@@ -236,14 +236,14 @@ export function partitionMemory(sheet:SheetPixels,level:VolumeLevel):VolumeLevel
   const base=lines();
   // Trace the missing sides of a column recess and the back of a bank
   // separately. Stop at an existing parallel leaf or an access.
-  const offer=(a:Point,b:Point,u:number,gauge:number)=>{
+  const offer=(a:Point,b:Point,u:number,gauge:number,enclosed=false)=>{
     const span=dist(a,b),v={x:(b.x-a.x)/span,y:(b.y-a.y)/span};
     const p=mid(a,b),n=normal(v);
     if(span<5*u||blocked(p,v,span/2-u,.55*u))return;
     if([...base,...bridges.map(t=>({a:px(t.a),b:px(t.b)}))].some(t=>
-      Math.abs(dot(sub(t.b,t.a),n))<.25*dist(t.a,t.b)&&crosses(p,v,span/2-u,4.2*u,t)))return;
+      Math.abs(dot(sub(t.b,t.a),n))<.25*dist(t.a,t.b)&&crosses(p,v,span/2-u,(enclosed?1.9:4.2)*u,t)))return;
     const steps=Math.ceil(span/u);
-    for(let i=1;i<steps;i++){
+    for(let i=1;!enclosed&&i<steps;i++){
       const q=along(a,v,i*span/steps);
       if(![-.5,0,.5].some(d=>sample(along(q,n,d*u))<127))return;
     }
@@ -255,15 +255,36 @@ export function partitionMemory(sheet:SheetPixels,level:VolumeLevel):VolumeLevel
     for(let i=0;i<4;i++){
       const a=points[i],b=points[(i+1)%4],len=dist(a,b);
       const v={x:(b.x-a.x)/len,y:(b.y-a.y)/len},n=normal(v);
-      offer(along(along(a,v,-u),n,-u),along(along(b,v,u),n,-u),u,2);
+      const start=along(along(a,v,-u),n,-u),end=along(along(b,v,u),n,-u);
+      // A shaft against a filled pier shares the pier face. Measure the
+      // solid band up to the nearest supported axis instead of leaving
+      // a slit or building a second detached wall around the recess.
+      let thickness=2*u;
+      for(const line of base){
+        const delta=sub(line.b,line.a),span=dot(delta,v);
+        if(Math.abs(span)<len||Math.abs(dot(delta,n))>.075*Math.abs(span))continue;
+        const t=dot(sub(mid(a,b),line.a),v)/span;
+        if(t<0||t>1)continue;
+        const depth=dot(sub(mid(a,b),along(line.a,delta,t)),n);
+        if(depth<3*u||depth>8*u||(thickness>2*u&&depth>=thickness))continue;
+        let solid=0;
+        for(let j=1;j<=7;j++)for(let k=1;k<=5;k++){
+          if(sample(along(along(a,v,len*j/8),n,-depth*k/6))<164)solid++;
+        }
+        if(solid>=30&&!blocked(along(mid(a,b),n,-depth/2),v,len/2,depth/2-.2*u))thickness=depth;
+      }
+      const offset=u-thickness/2;
+      offer(along(start,n,offset),along(end,n,offset),u,thickness/u,true);
     }
   }
   for(const {p,v,half,back,depth,u} of runs){
     const center=along(p,back,depth/2+1.25*u);
+    const aisle=runs.some(r=>dot(r.back,back)<-.995&&Math.abs(dot(sub(p,r.p),v))<2*u&&dist(p,r.p)<39*u);
     if([-1,1].every(d=>{
-      for(let j=-9;j<=9;j++)if(sample(along(along(center,v,j*half/10),back,d*.85*u))>157)return false;
-      return true;
-    }))offer(along(center,v,-half),along(center,v,half),u,2.5);
+      let hits=0;
+      for(let j=-9;j<=9;j++)if(sample(along(along(center,v,j*half/10),back,d*(aisle ? .55 : .76)*u))<(aisle?192:168))hits++;
+      return hits>=(aisle?13:15);
+    }))offer(along(center,v,-half),along(center,v,half),u,2.5,aisle);
   }
   const recovered=[...additions,...voids].map(q=>mid(px(q[0]),px(q[2])));
   if(recovered.length&&base.length<=520)for(const a of base){
