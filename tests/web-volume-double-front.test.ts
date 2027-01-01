@@ -40,3 +40,36 @@ it('does not close a door or follow a dimension instead of a return',()=>{
   const single={...level,beds:level.beds?.slice(0,1)};
   expect(doubleFront(sheet,single)).toBe(single);
 });
+it('recognizes a continuous outside face without needing overlapping fragments',()=>{
+  const {sheet,level,line}=sample();
+  const walls=level.structuralWalls!.slice();
+  walls.splice(3,3,line([288,1,287,149]));
+  const joined={...level,structuralWalls:walls};
+  const fixed=doubleFront(sheet,joined);
+  expect(fixed.sliders?.map(x=>x.panels)).toEqual([4,2]);
+  expect(fixed.structuralWalls).toEqual(doubleFront(sheet,level).structuralWalls);
+  expect(fixed.doors).toBeUndefined();
+});
+it('restores a lower entrance and two separate compartments only with three swings',()=>{
+  const {sheet,level,line}=sample();
+  const pair={...level,doors:[],structuralWalls:[...level.structuralWalls!,
+    ...[[233,280,233,357],[229,351,285,349],[230,238,230,258],[230,245,283,245]].map(line)]};
+  const mark=(x:number,y:number)=>{sheet.pixels[Math.floor(500+y)*1100+Math.floor(550+x)]=0xff000000;};
+  for(const [x,y,r,s] of [[166,260,166,344],[183,264,183,341],[170,261,201,261],[261,275,281,275],
+    [261,322,281,322],[186,344,201,344],[186,356,201,356]]){
+    for(let n=0;n<400;n++)mark(x+n*(r-x)/400,y+n*(s-y)/400);
+  }
+  for(const [x,y,u,v] of [[228.5,258.5,-24.5,24.5],[242.5,275,17,-17],[242.5,321.5,17,17]]){
+    expect(doubleFront(sheet,pair).doors).toHaveLength(0);
+    for(let n=0;n<=400;n++){
+      const t=n/400;
+      mark(x+t*u,y);mark(x,y+t*v);
+      mark(x+u*Math.cos(t*Math.PI/2),y+v*Math.sin(t*Math.PI/2));
+    }
+  }
+  const fixed=doubleFront(sheet,pair);
+  expect(fixed.doors).toHaveLength(3);
+  expect(doubleFront(sheet,fixed)).toBe(fixed);
+  const conflict={...pair,doors:[line([242,275,259,275])]};
+  expect(doubleFront(sheet,conflict).doors).toBe(conflict.doors);
+});
