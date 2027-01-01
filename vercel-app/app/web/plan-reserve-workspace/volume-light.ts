@@ -1385,7 +1385,18 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
       if(!cutaway)for(const q of f.caseworkLinings??[])mesh.wallPanel(q.map(screen));
       for(const q of f.headboardBackings??[])mesh.backing(q.map(screen));
-      for(const bed of f.beds)mesh.bed(bed.map(screen));
+      for(const bed of f.beds){
+        // A shared backing already carries the head of the bed. The
+        // projected edge stays collinear under pan, zoom and rotation.
+        const fitted=f.headboardBackings?.some(([,,a,b])=>{
+          const x=b.x-a.x,y=b.y-a.y,d=x*x+y*y;
+          if(!d)return false;
+          const along=(p:Point)=>((p.x-a.x)*x+(p.y-a.y)*y)/d;
+          return Math.abs(along(bed[0])-along(bed[1]))<.8&&bed.slice(0,2).every(p=>
+            along(p)>=-1e-6&&along(p)<=1.000001&&Math.abs((p.x-a.x)*y-(p.y-a.y)*x)<d*1e-6);
+        });
+        mesh.bed(bed.map(screen),fitted);
+      }
       for(const {main,side} of sofaGroups(f.sofas)){
         mesh.livingPiece(main.map(screen),'sofas',side?'main':undefined);
         if(side)mesh.livingPiece(side.map(screen),'sofas','side');
