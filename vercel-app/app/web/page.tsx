@@ -45,7 +45,8 @@ import {
   type WebPdfReportType,
 } from '@/lib/pdf-report-batching';
 import InspectionEntry from '../inspection/InspectionEntry';
-import { BuildTrackAccess, BuildTrackAccessLoading } from './BuildTrackAccess';
+import { BuildTrackAccess, BuildTrackAccessLoading, PrivateReaderLink } from './BuildTrackAccess';
+import { provisionWorkspaceProfile } from '@/lib/workspace-session-restore';
 import { useAuthenticatedWorkspaceSession } from './AuthenticatedWorkspaceSession';
 import {
   currentSheet, forgetLocation, locationKey, readLocation, readerCodeHint, readView, resolveLocation, saveLocation, saveView,
@@ -2881,6 +2882,7 @@ function BuildTrackWebWorkspace() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [data, setData] = useState<WebState>(EMPTY_DATA);
   const workspaceSnapshotRef = useRef({ profile, data });
+  const pendingProvision = useRef<string | null>(null);
   workspaceSnapshotRef.current = { profile, data };
   const [loadedTables, setLoadedTables] = useState<string[]>([]);
   const [livePlanKey, setLivePlanKey] = useState<string | null>(null);
@@ -3051,7 +3053,7 @@ function BuildTrackWebWorkspace() {
     syncReportLanguageWithInterface(nextLang);
     storeWebLanguagePreference(nextPreference, nextLang);
 
-    const profileId = profile?.id ?? authUser?.id;
+    const profileId = profile?.id === authUser?.id ? profile?.id : null;
     if (!profileId) return;
     const { error: languageError } = await supabaseBrowser
       .from('profiles')
@@ -3161,6 +3163,7 @@ function BuildTrackWebWorkspace() {
     const previousUserId = workspaceUserIdRef.current;
     if (previousUserId === nextUserId) return;
     workspaceUserIdRef.current = nextUserId;
+    pendingProvision.current = null;
     cancelRestore();
     keepAllProjects.current = false;
     setActiveTab('dashboard');
@@ -3384,27 +3387,28 @@ function BuildTrackWebWorkspace() {
       // in memory. An authority change below will clear it and load fresh rows.
       const cachedWorkspace = workspaceSnapshotRef.current.profile?.id === user.id ? null
         : boundedRead(() => readWorkspaceSnapshot<{ profile: Profile; workspace: Partial<WebState> }>(user.id), { timeoutMs: 500, retries: 0 }).catch(() => null);
-      let profileRows = await readSupabase(signal => supabaseBrowser.rpc('get_profile_for_current_user').abortSignal(signal), { signal: loadLease.signal });
-      let profileError: any = null;
+      const readProfile = () => readSupabase(signal => supabaseBrowser.rpc('get_profile_for_current_user').abortSignal(signal),
+        { signal: loadLease.signal, timeoutMs: 6_000, retries: 1 });
+      let profileRows = await readProfile();
       if (!loadLease.isCurrent()) return;
-      if (profileError) throw profileError;
-      if (!Array.isArray(profileRows) || profileRows.length === 0) {
-        const { error: ensureError } = await supabaseBrowser.rpc('ensure_current_user_profile', {
+      // Only a successful empty read can start provisioning. A timeout does
+      // not prove that the server discarded this write. A retry reads first.
+      if (Array.isArray(profileRows) && profileRows.length === 0 && pendingProvision.current !== user.id) {
+        pendingProvision.current = user.id;
+        await provisionWorkspaceProfile(loadLease.signal, signal => supabaseBrowser.rpc('ensure_current_user_profile', {
           p_name: user.user_metadata?.full_name ?? null,
-        });
+        }).abortSignal(signal));
         if (!loadLease.isCurrent()) return;
-        if (ensureError) throw ensureError;
-        const refreshed = await readSupabase(signal => supabaseBrowser.rpc('get_profile_for_current_user').abortSignal(signal), { signal: loadLease.signal });
+        profileRows = await readProfile();
         if (!loadLease.isCurrent()) return;
-        profileRows = refreshed;
       }
       const loadedProfile = ((Array.isArray(profileRows) ? profileRows[0] : null) ?? null) as Profile | null;
-      if (!loadedProfile) {
-        cancelRestore();
-        setError(t('login.missingProfile'));
-        setFailedLoadTables(['profiles']);
-        return;
+      if (!loadedProfile || loadedProfile.id !== user.id || loadedProfile.membership_status === 'revoked') {
+        throw Object.assign(new Error('PROFILE_UNAVAILABLE'), {
+          code: Array.isArray(profileRows) && !profileRows.length ? 'MISSING_PROFILE' : 'INVALID_PROFILE',
+        });
       }
+      pendingProvision.current = null;
 
       // React may not have committed the restored table list when the queue starts.
       let readyTables = loadedTables;
@@ -3696,13 +3700,19 @@ function BuildTrackWebWorkspace() {
       if (loadLease.isCurrent()) {
         cancelRestore();
         setFailedLoadTables(previous => previous.length ? previous : ['profiles']);
-        if (offlineSnapshotAt && !isWebNetworkFailure(err)) {
+        const denied = err?.status === 401 || err?.status === 403 ||
+          ['42501', 'MISSING_PROFILE', 'INVALID_PROFILE'].includes(err?.code);
+        const interrupted = !denied && (err?.code === 'READ_TIMEOUT' || [0,408,429].includes(err?.status) || isWebNetworkFailure(err));
+        if (denied || (offlineSnapshotAt && !interrupted)) {
           setProfile(null);
           setData(EMPTY_DATA);
+          setLoadedTables([]);
+          setLivePlanKey(null);
+          resetPrivateMedia();
           setOfflineSnapshotAt(null);
           void clearWorkspaceSnapshot(user.id).catch(() => undefined);
         }
-        setError(err?.message ?? loadT('login.loadError'));
+        setError(loadT(err?.code === 'MISSING_PROFILE' ? 'login.missingProfile' : 'login.loadError'));
       }
     } finally {
       deadline.stop();
@@ -7302,6 +7312,11 @@ function BuildTrackWebWorkspace() {
     );
   }
 
+  if (authenticatedWorkspace.state.status === 'unavailable') {
+    return <BuildTrackAccess language={webLang} onLanguageChange={handleWebLangChange}
+      recovery={{ step: 'session', retry: authenticatedWorkspace.retry }} />;
+  }
+
   if (authenticatedWorkspace.state.status === 'anonymous' || !session || !authUser) {
     return (
       <WebI18nContext.Provider value={i18n}>
@@ -7313,6 +7328,15 @@ function BuildTrackWebWorkspace() {
         />
       </WebI18nContext.Provider>
     );
+  }
+
+  if (!profile || profile.id !== authUser.id) {
+    if (!profile && error && !loading && !syncing) {
+      return <BuildTrackAccess language={webLang} onLanguageChange={handleWebLangChange}
+        recovery={{ step: 'profile', retry: () => void loadEverything(authUser),
+          signOut: () => void handleSignOut(), missingProfile: error === t('login.missingProfile') }} />;
+    }
+    return <BuildTrackAccessLoading language={webLang} />;
   }
 
   if (portalCompanyId) {
@@ -7568,6 +7592,7 @@ function BuildTrackWebWorkspace() {
         {error ? (
           <div className={styles.floatingAlert} role="alert">
             <span>{error}</span>
+            {failedLoadTables.some(table => ['profiles','chantiers','site_plans'].includes(table)) && <PrivateReaderLink language={webLang} />}
             {failedLoadTables.length > 0 && <button className={styles.loadRetry} type="button" onClick={() => authUser && void loadEverything(authUser, { background: true })}>{t('plans.retry')}</button>}
             <button type="button" aria-label="Fermer" onClick={() => setError('')}>×</button>
           </div>
@@ -7593,6 +7618,7 @@ function BuildTrackWebWorkspace() {
           <div className={styles.loadingBlock} role="status" aria-live="polite">
             <p>{!profile && error ? error : failedLoadTables.some(table => workspaceTablesForTab(activeTab).includes(table)) ? t('sync.partialLoad', { tables: failedTableList(t, failedLoadTables) }) : t('common.loadingData')}</p>
             {failedLoadTables.length > 0 && <button type="button" onClick={() => authUser && void loadEverything(authUser, { background: true })}>{t('plans.retry')}</button>}
+            {activeTab === 'plans' && failedLoadTables.length > 0 && <p><PrivateReaderLink language={webLang} /></p>}
           </div>
         ) : (
           <>
@@ -11329,6 +11355,7 @@ function WebPdfPlan({
                 {lang === 'es' ? 'Vista previa · No se pudo abrir el archivo' :
                   lang === 'en' ? 'Preview only · File failed to open' : 'Aperçu uniquement · Ouverture du fichier impossible'}
                 {' '}<button type="button" onClick={retryFailedPlan}>{t('plans.retry')}</button>
+                {' '}<PrivateReaderLink language={lang} />
               </> : lang === 'es' ? 'Sincronizando el plano…' : lang === 'en' ? 'Syncing drawing…' : 'Aperçu instantané · synchronisation du plan'}
             </div>
           ) : null}
@@ -11340,6 +11367,7 @@ function WebPdfPlan({
                 <strong>{t('plans.pdfUnavailable')}</strong>
                 <span>{t('plans.pdfUnavailableBody')}</span>
                 <button type="button" onClick={retryFailedPlan}>{t('plans.retry')}</button>
+                <PrivateReaderLink language={lang} />
               </div>
             </div>
           )}
@@ -12747,6 +12775,7 @@ function PlansView({
                     <button type="button" onClick={retrySelectedPlan}>
                       {t('plans.retry')}
                     </button>
+                    <PrivateReaderLink language={lang} />
                   </div>
                 ) : selectedPlanResolvedUri && selectedPlan.file_type === 'dxf' ? (
                   <WebDxfPlan key={selectedPlan.id} uri={selectedPlanResolvedUri} name={selectedPlan.name} />

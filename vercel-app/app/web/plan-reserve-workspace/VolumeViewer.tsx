@@ -30,6 +30,7 @@ export type { VolumeLevel } from './volume-geometry';
 
 type Props = {
   cameraOwner?: CameraOwner;
+  entryView?: {yaw:number;elevation:number;portraitYaw:number;portraitElevation:number;cutaway:boolean};
   levels: VolumeLevel[];
   activeId: string;
   selectedPinId?: string;
@@ -230,7 +231,7 @@ function HeightControl({level,choice,change,lang}:{level:VolumeLevel;choice?:Hei
   </details>;
 }
 
-export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true,onRecheck,onPainted,timing}:Props) {
+export function VolumeViewer({entryView,cameraOwner,levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true,onRecheck,onPainted,timing}:Props) {
   const t=copy[lang], labels=volumePins(lang);
   const uid=useId().replace(/:/g,'');
   const paint=useRef<HTMLCanvasElement>(null);
@@ -285,8 +286,11 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     return Math.max(x,y)<1.55*Math.min(x,y);
   },[floors]);
   const highView=lang==='fr'?'Vue plongeante':lang==='es'?'Vista cenital':'Overhead view';
-  const yawOffset=unit?15:canExplode?0:5;
-  const tiltOffset=all?-9:assembled?-4:unit?26:31;
+  const portrait=size.h>size.w;
+  const yawOffset=entryView?(portrait?entryView.portraitYaw:entryView.yaw)-initialCamera.yaw:
+    unit?15:canExplode?0:5;
+  const tiltOffset=entryView?(portrait?entryView.portraitElevation:entryView.elevation)-initialCamera.elevation:
+    all?-9:assembled?-4:unit?26:31;
   // A small bowl or a doorway along a partition can disappear behind
   // the cut wall in the normal overhead view. Keep a nonzero depth.
   // In inspection mode the highlight is on the PDF plane. Keep the
@@ -320,7 +324,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   if(current?.wetZones?.length&&!materials.includes('bath'))materials.push('bath');
   const service=!!(current?.fittings.length||current?.equipment.length||current?.racks.length);
   const bedroomFocus=inspection?.id===activeId&&(inspection.kind==='beds'||inspection.kind==='nightstands');
-  const cutaway=!assembled&&(bedroomFocus?inspectLow:cut?.id===activeId?cut.low:service);
+  const cutaway=!assembled&&(bedroomFocus?inspectLow:cut?.id===activeId?cut.low:(entryView?.cutaway??service));
   const wallLabel=lang==='fr'?'Abaisser les murs':lang==='es'?'Bajar los muros':'Lower walls';
   const purposeNote=sheetPurposeNote(selectedSheet?.purpose,lang);
   const owner=cameraOwner?.owner, sheet=cameraOwner?.sheet;

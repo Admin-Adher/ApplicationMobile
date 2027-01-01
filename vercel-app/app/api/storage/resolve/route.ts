@@ -26,22 +26,64 @@ export async function OPTIONS(req: NextRequest) {
   return new NextResponse(null, { status: 204, headers: corsHeaders(req) });
 }
 
+function planId(value: unknown) {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value) ? value : undefined;
+}
+
+// Only the body distinguishes a web PDF from a batch. Bound the unauthenticated
+// probe, including chunked requests. Leave the original stream available for
+// the normal authenticated reader if the probe cannot classify it.
+async function smallPlan(req: NextRequest) {
+  const limit = 4096;
+  if (!req.body || req.signal.aborted || Number(req.headers.get('content-length')) > limit ||
+      req.headers.has('content-encoding') || req.headers.get('content-type')?.split(';')[0] !== 'application/json') return;
+  const reader = req.clone().body?.getReader();
+  if (!reader) return;
+  const bytes = new Uint8Array(limit);
+  let size = 0;
+  const stop = () => { void reader.cancel().catch(() => {}); };
+  req.signal.addEventListener('abort', stop, {once:true});
+  try {
+    while (!req.signal.aborted) {
+      const {done, value} = await reader.read();
+      if (done) {
+        const body = JSON.parse(new TextDecoder().decode(bytes.subarray(0, size)));
+        const id = planId(body?.planHint);
+        if (id && Array.isArray(body.refs) && body.refs.length === 1 && typeof body.refs[0] === 'string') {
+          const ref: string = body.refs[0].trim();
+          if (ref) return {id, ref};
+        }
+        return;
+      }
+      if (!value.length || size + value.length > limit) return;
+      bytes.set(value, size);
+      size += value.length;
+    }
+  } catch { return; }
+  finally {
+    req.signal.removeEventListener('abort', stop);
+    stop();
+  }
+}
+
 export async function POST(req: NextRequest) {
   const headers = { ...corsHeaders(req), 'Cache-Control': 'private, no-store' };
   if (req.signal.aborted) return new NextResponse(null,{status:499});
 
-  // Only after getUser. Both the combined web read and the ordinary path
-  // consume the same parsed body and a single charge for this request.
+  // Only a verified owner can incur the single charge for this request.
+  let predicted: Awaited<ReturnType<typeof smallPlan>>;
   async function parse(owner: string) {
     const rate = checkRateLimit(`storage-resolve:${owner}`, 180, 60_000);
+    if (rate.allowed && !req.signal.aborted && predicted)
+      return {owner, rate, refs:[predicted.ref], hint:{id:predicted.id}, webBatch:false};
     const body = rate.allowed && !req.signal.aborted ? await req.json().catch(() => ({})) : undefined;
     const refs = Array.from(new Set<string>(
       (Array.isArray(body?.refs) ? body.refs : [])
         .map((value: unknown) => String(value ?? '').trim())
         .filter(Boolean),
     )).slice(0, 100);
-    const hint = refs.length === 1 && typeof body?.planHint === 'string' &&
-      /^[a-zA-Z0-9_-]{1,128}$/.test(body.planHint) ? {id:body.planHint} : undefined;
+    const id = refs.length === 1 ? planId(body?.planHint) : undefined;
+    const hint = id ? {id} : undefined;
     const webBatch = body?.webBatch === true && body.planHint === undefined && refs.length > 0;
     return {owner, rate, refs, hint, webBatch};
   }
@@ -56,7 +98,9 @@ export async function POST(req: NextRequest) {
   try {
     auth = await authenticateRequest(req, undefined, {
       checkMediaClient: true,
-      ...(req.headers.get('x-buildtrack-client') === 'web' ? { readWebMedia, reportUnavailable: true } : {}),
+      ...(req.headers.get('x-buildtrack-client') === 'web' ? {
+        readWebMedia, reportUnavailable: true, predictWebPlan: async () => (predicted = await smallPlan(req)),
+      } : {}),
     });
   } catch {
     if (req.signal.aborted) return new NextResponse(null,{status:499});

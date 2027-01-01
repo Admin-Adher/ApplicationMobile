@@ -1,4 +1,4 @@
-import { planIdentity, planReader } from './plan-reader-acl';
+import { planIdentity, planReader, type PlanIdentity } from './plan-reader-acl';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 export type ServerAuthority = {
@@ -86,18 +86,27 @@ export async function verifiedBearer(
   return { client, token, authUser };
 }
 
-type WebMediaLookup = { id: string; ref: string } | { refs: string[] };
+type WebPlan = { id: string; ref: string };
+type WebMediaLookup = WebPlan | { refs: string[] };
+type PlanSession = {
+  caller: SupabaseClient;
+  reader: NonNullable<ReturnType<typeof planReader>>;
+  ticket: PlanIdentity;
+  plan: WebPlan;
+};
 
 // Only an exact plan hint can predict the RLS query. Other web batches
 // still verify the actual linked rows under the caller's bearer afterwards.
 async function readMediaAccess(request: Request, client: SupabaseClient, owner: string,
-  token: string, lookup: WebMediaLookup) {
+  token: string, lookup: WebMediaLookup, session?: PlanSession) {
   const plan = 'id' in lookup ? lookup : undefined;
+  if (session && (!plan || plan.id !== session.plan.id || plan.ref !== session.plan.ref))
+    throw Error('Plan lookup changed');
   const refs = 'refs' in lookup ? lookup.refs.slice() : [lookup.ref];
-  const caller = plan ? createUserScopedClient(token) : undefined;
+  const caller = session?.caller ?? (plan ? createUserScopedClient(token) : undefined);
   if ((plan && !caller) || request.signal.aborted) throw new Error('Media access unavailable');
-  const reader = plan && caller ? planReader() : undefined;
-  const ticket = reader && caller ? await planIdentity(caller, request.signal) : undefined;
+  const reader = session?.reader ?? (plan && caller ? planReader() : undefined);
+  const ticket = session?.ticket ?? (reader && caller ? await planIdentity(caller, request.signal) : undefined);
   if (reader && ticket?.actor !== owner) throw Error('Plan session unavailable');
   const access = reader && ticket && plan && caller ? await reader(ticket, {
     kind:'pdf', plan:plan.id, scope:plan.ref,
@@ -153,13 +162,35 @@ export async function authenticateRequest(
   request: Request,
   client: SupabaseClient | null = createServiceClient(),
   options?: { reportUnavailable?: boolean; checkMediaClient?: boolean;
+    predictWebPlan?: () => Promise<WebPlan | undefined>;
     readWebMedia?: (owner: string) => Promise<WebMediaLookup | undefined> },
 ): Promise<AuthenticatedRequest | null> {
-  const session = await verifiedBearer(request,client,options);
+  // Same principal proof as openPlanBundle. PostgREST validates the bearer,
+  // then the stamp RPC verifies the live account and session on the primary.
+  // A denial or failure here must never retry through a different identity.
+  let proof: PlanSession | undefined;
+  const predict = client && options?.checkMediaClient && options.readWebMedia &&
+    request.headers.get('x-buildtrack-client') === 'web' && process.env.VERCEL_ENV === 'production' &&
+    process.env.BT_PLAN_ACL_V1 ? options.predictWebPlan : undefined;
+  const bearer = predict && bearerToken(request);
+  if (predict && bearer) {
+    const plan = await predict();
+    request.signal.throwIfAborted();
+    if (plan) {
+      const reader = planReader();
+      const caller = createUserScopedClient(bearer);
+      if (!reader || !caller) throw Error('Plan reader unavailable');
+      const ticket = await planIdentity(caller,request.signal);
+      if (!ticket) return null;
+      proof = {caller, reader, ticket, plan};
+    }
+  }
+  const session = proof && bearer ? {token:bearer,authUser:{id:proof.ticket.actor,email:undefined}} :
+    await verifiedBearer(request,client,options);
   if (!session || !client) return null;
   const { token, authUser } = session;
   const lookup = options?.checkMediaClient ? await options.readWebMedia?.(authUser.id) : undefined;
-  const combined = lookup ? await readMediaAccess(request, client, authUser.id, token, lookup) : undefined;
+  const combined = lookup ? await readMediaAccess(request, client, authUser.id, token, lookup, proof) : undefined;
   // After verifying the bearer, these checks have no data dependency.
   // Wait for both before the caller can load any private plan or issue.
   const [{ data, error }, mediaGate] = combined?.checks ?? await Promise.all([
@@ -169,6 +200,7 @@ export async function authenticateRequest(
   const row = Array.isArray(data) ? data[0] : data;
   if (error && options?.reportUnavailable) throw new Error('Authorization service unavailable');
   if (error || !row) return null;
+  if (proof && row.user_id !== authUser.id) throw Error('Plan owner mismatch');
 
   return {
     token,
