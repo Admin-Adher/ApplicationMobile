@@ -56,7 +56,7 @@ describe('Private two-model viewer',()=>{
       expect(url).toBe(endpoint);
       expect(init).toMatchObject({credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
       expect(init.body).toBeUndefined();
-      expect([...new Headers(init.headers)]).toEqual([['authorization','Bearer '+f.proof]]);
+      expect(init.headers).toEqual({Authorization:'Bearer '+f.proof});
     }
     expect(f.get.mock.calls).toEqual([[f.path]]);
     expect(f.head.mock.calls).toEqual([[f.path]]);
