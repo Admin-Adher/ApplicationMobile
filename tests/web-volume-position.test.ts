@@ -1,5 +1,5 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {fitCamera,readCamera,rememberCamera,readDevice,saveDevice} from '../vercel-app/app/web/plan-reserve-workspace/volume-position';
+import {cameraPaintMode,fitCamera,readCamera,rememberCamera,readDevice,saveDevice} from '../vercel-app/app/web/plan-reserve-workspace/volume-position';
 import {forgetLocation} from '../vercel-app/app/web/workspace-location';
 
 const scope={owner:'workspace-test',sheet:'rev-a.3'};
@@ -70,5 +70,20 @@ describe('3D position in the authorized reader',()=>{
     }
     vi.stubGlobal('window',{get localStorage(){throw Error('disabled');}});
     expect(readCamera(scope)).toBeNull();
+  });
+});
+
+describe('restored floor finishes',()=>{
+  it('paints full detail on the restored frame even if the split view remounts',()=>{
+    const restored={...camera};
+    expect(cameraPaintMode(restored,restored,false,true)).toBe('detail');
+    expect(cameraPaintMode(restored,restored,false,false)).toBe('detail');
+  });
+  it('keeps gesture feedback and refines subsequent camera changes',()=>{
+    expect(cameraPaintMode(camera,undefined,false,true)).toBe('settling');
+    expect(cameraPaintMode(camera,camera,true,true)).toBe('interactive');
+    const zoom={...camera,zoom:5};
+    expect(cameraPaintMode(zoom,camera,false,true)).toBe('settling');
+    expect(cameraPaintMode(zoom,camera,false,false)).toBe('detail');
   });
 });

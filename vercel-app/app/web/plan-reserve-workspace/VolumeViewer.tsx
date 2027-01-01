@@ -10,7 +10,7 @@ import {defaultCeiling,heightChoice,type HeightChoice,type HeightError} from './
 import { volumeGuide, volumePins } from './volume-text';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
-import { fitCamera, modelSpan, readCamera, rememberCamera, type CameraOwner } from './volume-position';
+import { cameraPaintMode, fitCamera, modelSpan, readCamera, rememberCamera, type CameraOwner } from './volume-position';
 import { cameraLimits, hasModelInk, recoverPan, zoomAt, zoomMax, zoomMin } from './volume-navigation';
 import { useVolumeNavigation } from './use-volume-navigation';
 import { bedsideOutline, initialCamera, orbitCamera, prepareVolumes, projectVolumes, type Camera, type Inspection, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
@@ -330,6 +330,7 @@ export function VolumeViewer({entryView,cameraOwner,levels,activeId,selectedPinI
   const owner=cameraOwner?.owner, sheet=cameraOwner?.sheet;
   const writer=useRef<ReturnType<typeof rememberCamera>|undefined>(undefined);
   const resumed=useRef(false);
+  const restoredCamera=useRef<Camera|undefined>(undefined);
   const firstView=useRef(initialCamera);
   useLayoutEffect(()=>{
     if(!owner || !sheet)return;
@@ -348,6 +349,7 @@ export function VolumeViewer({entryView,cameraOwner,levels,activeId,selectedPinI
         if(projected){
           const fit=fitCamera(saved,modelSpan(projected));
           const bounded=cameraLimits([projected],saved,width,height)(fit);
+          restoredCamera.current=bounded;
           firstView.current=bounded;
           move(bounded);
           return;
@@ -457,8 +459,9 @@ export function VolumeViewer({entryView,cameraOwner,levels,activeId,selectedPinI
     }
     const lost=()=>{cancelPaint?.();setFallback(true);};
     canvas.addEventListener('contextlost',lost);
-    draw(canvas,moving||changing);
-    const id=!moving&&changing ? window.setTimeout(()=>draw(canvas,false),145) : undefined;
+    const mode=cameraPaintMode(camera,restoredCamera.current,moving,changing);
+    draw(canvas,mode!=='detail');
+    const id=mode==='settling' ? window.setTimeout(()=>draw(canvas,false),145) : undefined;
     return ()=>{canvas.removeEventListener('contextlost',lost);window.clearTimeout(id);cancelPaint?.();};
   },[cutaway,showFinishes,drawing,current,fallback,rendered,size.w,size.h,padX,padY,focus,assembled,moving,camera,onPainted,stairIndex,width,height,inspection]);
   const groups=pinGroups(showPins ? current?.markers??[] : selected?[selected]:[],selectedPinId);

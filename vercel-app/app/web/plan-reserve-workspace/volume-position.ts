@@ -67,3 +67,11 @@ export function saveDevice(owner:string|undefined,device:Device) {
     if(window.localStorage.getItem(owner))window.localStorage.setItem(owner+':input',device);
   } catch { /* Storage is optional. */ }
 }
+
+// A restored camera is a settled view, even on a newly mounted canvas.
+// Paint its floor finishes immediately instead of waiting for an idle timer.
+// Navigation always produces a new camera object when the user moves.
+export function cameraPaintMode(camera:Camera,restored:Camera|undefined,moving:boolean,changing:boolean){
+  if(moving)return 'interactive';
+  return changing&&camera!==restored?'settling':'detail';
+}
