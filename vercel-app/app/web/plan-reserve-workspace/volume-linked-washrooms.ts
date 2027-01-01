@@ -181,8 +181,15 @@ export function linkedWashrooms(sheet:SheetPixels,level:VolumeLevel):VolumeLevel
       const {x,y}=local(p);
       return x> -137&&x< -47&&y>2&&y<194||x> -47&&x<44&&y>87&&y<194;
     };
+    // A terrace rail can start at the outer corner. Only a rail
+    // continuing away from the jamb may touch the search margin.
+    const outsideRail=(q:WallTrace)=>{
+      if(!level.rails?.includes(q))return false;
+      const a=bounds(q);
+      return a.l>=43&&a.l<45&&a.r>a.l+8&&a.t>191&&a.b<195&&a.b-a.t<1;
+    };
     if(left&&right&&edge&&side&&end&&corner&&cross&&at(level.beds,-103,44)&&at(level.beds,12,132)&&
-       !other.some(g=>g?.some(q=>q!==left&&q!==right&&!matches(q,-39,193,-122,193)&&
+       !other.some(g=>g?.some(q=>q!==left&&q!==right&&!outsideRail(q)&&!matches(q,-39,193,-122,193)&&
          (obstructs(q.a)||obstructs(q.b))))&&
        !survives.some(q=>![divider,thin,lower,side,edge,end,corner,cross].includes(q)&&
          (obstructs(q.a)||obstructs(q.b)))&&
@@ -205,8 +212,8 @@ export function linkedWashrooms(sheet:SheetPixels,level:VolumeLevel):VolumeLevel
         band(-51,80,-51,89)>120&&band(-35,155,-35,164)>120&&
         band(-121,9,-121,17)>120&&band(-121,69,-121,77)>120&&
         band(29,100,29,108)>120&&band(31,158,31,167)>120){
-        cupboards[cupboards.indexOf(a)]=along(-47,124,-57,5);
-        cupboards[cupboards.indexOf(b)]=along(-40,92,-30,179);
+        cupboards[cupboards.indexOf(a)]=along(-47,124.4,-57,4.2);
+        cupboards[cupboards.indexOf(b)]=along(-40,90.75,-30.2,180.2);
         extra.deskLights=[...level.deskLights??[],along(-48,88,-56,80),along(-39,156,-31,164)];
         extra.nightstands=[...n.filter(q=>!units.includes(q)),along(-125.5,21,-115,5.5),
           along(-125.5,82,-115,67),along(36.4,91,25.9,110),along(36.4,155,25.9,176)];

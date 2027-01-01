@@ -181,3 +181,24 @@ it('distinguishes a short tap from a full divider in the guest WC',()=>{
   for(let i=0;i<80;i++)mark(75+4*i/80,103);
   expect(wellAccess(sheet,level).fittings?.some(f=>f.kind==='vanityDouble')).toBe(true);
 });
+
+it('keeps the shaft closed and requires a separate small swing for the access panel',()=>{
+  const {sheet,level,p}=sample('',.24);
+  const mark=(x:number,y:number)=>{
+    const q=p(x,y);
+    sheet.pixels[Math.floor(q.y*7)*sheet.width+Math.floor(q.x*8)]=0xff000000;
+  };
+  for(let i=0;i<100;i++){
+    mark(-31+6*i/100,134.8);mark(-16,128+6*i/100);mark(-24,128+6*i/100);
+  }
+  const before=wellAccess(sheet,level);
+  expect(before.wallHatches).toBeUndefined();
+  for(let i=0;i<125;i++){
+    const a=i*Math.PI/250;
+    mark(-24.6-6.7*Math.cos(a),134.7-6.7*Math.sin(a));
+  }
+  const out=wellAccess(sheet,level);
+  expect(out.wallHatches).toHaveLength(1);
+  expect(out.structuralWalls).toEqual(before.structuralWalls);
+  expect(out.doors).toEqual(before.doors);
+});

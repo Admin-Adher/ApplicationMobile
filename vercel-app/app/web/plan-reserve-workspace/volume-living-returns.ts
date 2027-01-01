@@ -15,7 +15,7 @@ export function livingReturns(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
     w*h!==pixels.length||w*h>4e6)return level;
   const {hypot,min,max,floor}=Math;
   for(const entry of doors){
-    const u=(entry.b.y-entry.a.y)*h/2418,v=(entry.a.x-entry.b.x)*w/2418,d=u*u+v*v;
+    let u=(entry.b.y-entry.a.y)*h/2418,v=(entry.a.x-entry.b.x)*w/2418,d=u*u+v*v;
     if(!(d>.48&&d<2.8))continue;
     const point=(x:number,y:number)=>({x:entry.a.x+(x*u-y*v)*100/w,y:entry.a.y+(x*v+y*u)*100/h});
     const rel=(p:Point)=>{
@@ -30,6 +30,17 @@ export function livingReturns(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
     const island=kitchens.find(k=>k.seats.length===4&&k.hob?.length===4&&k.sink?.length===4&&
       bank(k.top,-116,-48,-22,-22));
     if(!island||!tables.some(q=>bank(q,-109,41,-31,68)))continue;
+    // A subpixel error on the short door shifts the far wall by several
+    // pixels. Cross-check two parallel tracks before refining the scale.
+    const span=(y:number)=>sliders.filter(q=>close(q.a,-139,y,4)&&close(q.b,9,y,4));
+    const topTrack=span(-86),bottomTrack=span(227);
+    if(topTrack.length===1&&bottomTrack.length===1){
+      const ratio=([q]:WallTrace[])=>hypot((q.b.x-q.a.x)*w,(q.b.y-q.a.y)*h)/(14800*Math.sqrt(d));
+      const a=ratio(topTrack),b=ratio(bottomTrack);
+      if(Math.abs(a-b)<.005&&Math.abs(a-1)>.006&&Math.abs(a-1)<.021){
+        u*=a;v*=a;d=u*u+v*v;
+      }
+    }
     const find=(group:WallTrace[],x:number,y:number,r:number,b:number)=>group.find(q=>
       close(q.a,x,y)&&close(q.b,r,b)||close(q.b,x,y)&&close(q.a,r,b));
     const lower=find(sliders,-139,227,9,227),upper=find(sliders,-139,-86,9,-86);

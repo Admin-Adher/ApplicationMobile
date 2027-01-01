@@ -87,3 +87,16 @@ describe('connected washrooms',()=>{
     expect(out.nightstands).toBe(level.nightstands);
   });
 });
+
+it('accepts a projecting exterior rail but preserves a crossing rail or opening',()=>{
+  const {level,sheet,line}=sample(.24);
+  const rail=line([43.5,193.5,85,193.2]);
+  const out=linkedWashrooms(sheet,{...level,rails:[rail]});
+  expect(out.rails).toEqual([rail]);
+  expect(out.sliders).toHaveLength(2);
+  expect(out.deskLights).toHaveLength(2);
+  expect(out.armchairs).toHaveLength(2);
+  expect(out.chairs).toHaveLength(2);
+  expect(linkedWashrooms(sheet,{...level,rails:[line([20,190,85,193])] }).sliders).toBeUndefined();
+  expect(linkedWashrooms(sheet,{...level,doors:[...level.doors!,rail]}).sliders).toBeUndefined();
+});

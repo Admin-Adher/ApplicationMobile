@@ -53,3 +53,18 @@ describe('bedroom joinery',()=>{
     expect(read({...level,sliders:[]})).not.toHaveProperty('fittings');
   });
 });
+
+it('separates the end units only where both internal joints are drawn',()=>{
+  const {read,line,disc,level,p}=example();
+  level.structuralWalls=[{a:p(98.2,-29),b:p(98.2,87),widthPct:1}];
+  disc(88.5,46.2);line(83,-27,83,64);line(94,-27,94,64);
+  line(80,64.3,95,64.3);line(79.4,65,79.4,75);line(80,75,95,75);
+  line(84,66,84,74);
+  expect(read().consoles).toHaveLength(2);
+  line(89.5,66,89.5,74);
+  const out=read();
+  expect(out.consoles).toHaveLength(4);
+  expect(out.consoles![0][0].x).toBeCloseTo(p(93.9,-29).x);
+  expect(out.structuralWalls![0].a.x-out.structuralWalls![0].widthPct!/2).toBeCloseTo(p(101.2,0).x);
+  expect(read(out)).toBe(out);
+});

@@ -141,3 +141,36 @@ describe('segmented terrace edges',()=>{
     expect(facadeJoints(sheet,access)).toBe(access);
   });
 });
+
+it('counts two distinct rail transitions and joins a capped desk to its return',()=>{
+  const {sheet,top,line,box,x}=sample(),level=top();
+  const mark=(a:number,b:number,y:number,c=0xff000000)=>sheet.pixels.fill(c,y*1600+a,y*1600+b);
+  Object.assign(level.sliders[0],{panels:4});
+  level.consoles=[box(178,79,189,154)];
+  level.structuralWalls.push(line(173,160,191,160));
+  for(let j=71;j<154;j++){mark(178,179,j);mark(189,190,j)}
+  mark(179,189,71,0xff999999);mark(174,191,155);
+  const original=facadeJoints(sheet,level);
+  expect(original.sliders![0].panels).toBe(4);
+  expect(original.consoles![0][1].y).toBeCloseTo(x(71.25),5);
+  expect(original.structuralWalls!.some(q=>q.widthPct&&Math.abs(q.a.y-q.widthPct/2-x(155.5))<1e-6)).toBe(true);
+  for(const y of [60,61]){
+    mark(96,128,y);mark(128,159,y,0xff555555);mark(159,190,y,0xffaaaaaa);
+  }
+  const out=facadeJoints(sheet,level);
+  expect(out.sliders![0].panels).toBe(3);
+  expect((level as VolumeLevel).sliders![0].panels).toBe(4);
+  expect(facadeJoints(sheet,out)).toBe(out);
+});
+
+it('follows two end strokes of a pool-side desk and keeps the side glass clear',()=>{
+  const {sheet,lower,box,x}=sample(),level=lower();
+  level.consoles=[box(197,211,206,290)];
+  const mark=(y:number)=>sheet.pixels.fill(0xff111111,1600*y+197,1600*y+206);
+  mark(288);
+  expect(facadeJoints(sheet,level).consoles![0]).toEqual(level.consoles[0]);
+  mark(212);
+  const moved=facadeJoints(sheet,level).consoles![0];
+  expect(moved[0].y).toBeCloseTo(x(288.5),6);
+  expect(moved[1].y).toBeCloseTo(x(213),6);
+});
