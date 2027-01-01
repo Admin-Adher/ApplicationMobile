@@ -70,6 +70,9 @@ export type VolumeLevel = VerticalMeasures & {
   caseworkLinings?:Point[][];
   wingFloors?:{outline:Point[];patches:FixtureFinish[]}[];
   measuredFloors?:{outline:Point[];patches:FixtureFinish[]};
+  // Local facing detail affects the mesh only. The wet-room solver
+  // needs the original continuous centreline behind the fixtures.
+  guestWallView?:VolumeLevel['structuralWalls'];
   guestMarks?:GuestMark[];
   guestCounterAxes?:Point[][];
   guestFloors?:{id:string;ring:Point[]}[];
@@ -455,7 +458,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   if (structural) {
     // An empty extraction is evidence to draw zero walls. Never substitute
     // inferred room boundaries, close an opening or bridge a corridor.
-    for (const wall of level.structuralWalls ?? []) {
+    for (const wall of level.guestWallView ?? level.structuralWalls ?? []) {
       if (!wall || !onSheet(wall.a) || !onSheet(wall.b) || same(wall.a,wall.b)) { partial=true; continue; }
       const g=wall.widthPct;
       addWall(world(wall.a),world(wall.b),undefined,g&&g>0&&g<1?g*span/100:undefined);

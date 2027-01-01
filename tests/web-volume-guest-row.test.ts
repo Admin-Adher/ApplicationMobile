@@ -165,4 +165,24 @@ describe('Paired guest bays',()=>{
     n.doors!.push(line(252,390,252,402));
     expect(guestRow(sheet,n,true).serviceVoids).toBeUndefined();
   });
+  it('aligns opposed service linings inside the cross walls, keeping the bedroom spine and bowls',()=>{
+    const {sheet,n,line,rect}=fixture();
+    n.structuralWalls!.push(line(298,351,342,351),line(252,379,320,379),line(320,379,388,379),
+      line(315,351,315,379),line(327,351,327,379));
+    const [a,b,c,d]=rect(301,363,313,371),[e,f,g,h]=rect(329,363,341,371);
+    n.toilets=[[c,b,a,d],[e,h,g,f]];
+    for(let y=351;y<=379;y++)for(const x of [313,321,329])sheet.pixels[y*2000+x]=0;
+    const out=guestRow(sheet,n,true);
+    expect(out.toilets).toBe(n.toilets);
+    expect(out.serviceVoids).toEqual([rect(313,351,321,379),rect(321,351,329,379)]);
+    expect(out.structuralWalls).toContainEqual(line(320,260,320,595));
+    expect(out.guestWallView).toContainEqual(line(320,379,320,595));
+    const narrow=out.guestWallView!.filter(w=>w.widthPct&&w.widthPct<.1&&Math.abs(w.a.y-w.b.y)>2);
+    expect(narrow).toHaveLength(2);
+    expect(narrow[0].a.x-narrow[0].widthPct!/2).toBeCloseTo(313/20);
+    expect(narrow[1].a.x+narrow[1].widthPct!/2).toBeCloseTo(329/20);
+    n.doors!.push(line(321,360,321,373));
+    expect(guestRow(sheet,n,true).serviceVoids).toBeUndefined();
+    expect(guestRow(sheet,n,false).serviceVoids).toBeUndefined();
+  });
 });
