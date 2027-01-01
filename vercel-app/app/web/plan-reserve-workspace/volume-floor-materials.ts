@@ -99,14 +99,14 @@ export function paintFinishes(ctx:CanvasRenderingContext2D,f:ProjectedFloor,
   // appears between the bathroom, the WC and the shower. Disjoint paths
   // remain disjoint, including technical gaps between two rooms.
   const baths:Point[][]=[...f.wetZones??[]];
-  const paint=(paths:Point[][],finish:Finish)=>{
+  const paint=(paths:Point[][],finish:Finish,axis?:ProjectedFloor["finishAxis"])=>{
     const style=finishes[finish],shape=rings(paths);
     ctx.save();
     if(blue)ctx.globalAlpha=.6;
     ctx.fillStyle=style.color;
     ctx.fill(shape);
     if(!moving&&pitch*sine/style.rows>=3.5&&Number.isFinite(pitch)){
-      const frame=paths.length>1||finish==='bath'?frameBounds(paths.flat(),sine,f.finishAxis):finishFrame(paths[0],sine);
+      const frame=axis?frameBounds(paths.flat(),sine,axis):paths.length>1||finish==='bath'?frameBounds(paths.flat(),sine,f.finishAxis):finishFrame(paths[0],sine);
       const tile=frame&&sample(finish),pattern=tile&&ctx.createPattern(tile,'repeat');
       if(frame&&pattern){
         const {a,cos,sin,left,right,top,bottom}=frame,s=pitch/size;
@@ -128,8 +128,18 @@ export function paintFinishes(ctx:CanvasRenderingContext2D,f:ProjectedFloor,
     if(finish==='bath')baths.push(finishPoints??points);
     else if(finish)paint([finishPoints??points],finish);
   }
-  for(const zone of f.fixtureZones??[])if(zone.printed)paint([zone.points],zone.finish);
+  for(const zone of f.fixtureZones??[])if(zone.printed&&!zone.localGrid)paint([zone.points],zone.finish);
   // One grid across adjacent panels of a landing, clipped to the slab.
   if(f.walkways?.length)paint(f.walkways,'living');
   if(baths.length)paint(baths,'bath');
+  // Registered patches share one origin and grain direction within this
+  // footprint. Draw wet finishes last and batch equal materials together.
+  const local=f.fixtureZones?.filter(z=>z.localGrid);
+  if(local?.length&&sine>.001){
+    const [origin,b]=local[0].points;
+    const dx=b.x-origin.x,dy=(b.y-origin.y)/sine,len=Math.hypot(dx,dy);
+    if(len>0)for(const kind of new Set(local.map(z=>z.finish))){
+      paint(local.filter(z=>z.finish===kind).map(z=>z.points),kind,{origin,cos:dx/len,sin:dy/len});
+    }
+  }
 }
