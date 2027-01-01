@@ -395,6 +395,21 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   const bedside=bedsideRenderer({sine,rise,blue,detail,width,height,stone,
     top:bedsideRise({rise,nominalRise,elevation:profile})/rise,quadAt,panel});
   const {serviceModule,recyclingUnit}=serviceRenderer({width,height,rise,sine,unit,blue,detail,panel,strip,quadAt,subQuad,face});
+  // A symbol's first edge faces the room. Keep the casing in plan,
+  // with an illustrative mounting height in perspective.
+  function wallDetail(q:Point[],hatch:boolean,cut:boolean){
+    if(q.length!==4||!q.every(p=>Number.isFinite(p.x+p.y)))return;
+    const rim:RGB=blue?[96,124,165]:[100,99,94];
+    const front:RGB=blue?[181,205,232]:hatch?[214,207,192]:[106,108,105];
+    const side:RGB=blue?[125,151,192]:[139,130,114];
+    const bottom=cut?0:(hatch ? .28 : .26),top=cut ? .14 : (hatch ? .46 : .59);
+    panel(q,bottom,top,rim,side);
+    panel(subQuad(q,.045,-.045,.955,0),bottom+.045*(top-bottom),top-.045*(top-bottom),front,front);
+    if(hatch){
+      panel(subQuad(q,.1,-.09,.17,-.045),bottom+.44*(top-bottom),bottom+.56*(top-bottom),rim,side);
+      if(cut)panel(subQuad(q,.06,.55,.94,.92),top,top+.004,side,front);
+    }
+  }
   function wallPanel(points:Point[]){panel(points,0,1,white,crown);}
   function backing(points:Point[]){
     panel(points,levels?.headboardBase??0,levels?.headboard??.32*Math.min(1,nominalRise/rise),
@@ -820,7 +835,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     return furniture(kind,q);
   };
-  return {depth,railPixels,platform,strip,bedside,lift:(q:Point[],cut:boolean,empty=false)=>liftCar(q,cut,panel,empty),casement:(a:Point,b:Point,gauge:number,cut:boolean,deep:boolean)=>revealWindow(a,b,gauge,sine,cut,blue,deep,strip),voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),tableLamp:(q:Point[],desk=false)=>readingLamp(q,panel,desk ? .818*.32 : bedsideRise({rise,nominalRise,elevation:profile})/rise,blue,detail),serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,sittingPiece,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
+  return {depth,railPixels,platform,strip,bedside,lift:(q:Point[],cut:boolean,empty=false)=>liftCar(q,cut,panel,empty),casement:(a:Point,b:Point,gauge:number,cut:boolean,deep:boolean)=>revealWindow(a,b,gauge,sine,cut,blue,deep,strip),voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),tableLamp:(q:Point[],desk=false)=>readingLamp(q,panel,desk ? .818*.32 : bedsideRise({rise,nominalRise,elevation:profile})/rise,blue,detail),serviceModule,fitting,recyclingUnit,lining,wallDetail,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,sittingPiece,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -1226,6 +1241,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
           f.chairs.some(q=>q.some(t=>insideRoom(t,[a,b,{x:2*c.x-b.x,y:2*c.y-b.y},{x:2*d.x-a.x,y:2*d.y-a.y}]))));
       for(const q of bedsides)mesh.bedside({...q,ring:q.ring.map(screen)});
       for(const q of f.serviceVoids??[])mesh.voidFloor(q.map(screen));
+      for(const q of f.wallHatches??[])mesh.wallDetail(q.map(screen),true,cutaway);
+      for(const q of f.wallPanels??[])mesh.wallDetail(q.map(screen),false,cutaway);
       for(const q of f.liftWells??[])mesh.lift(q.map(screen),cutaway,true);
       for(const q of f.liftCars??[])mesh.lift(q.map(screen),cutaway);
       for(const q of f.deskLights??[])mesh.tableLamp(q.map(screen),true);

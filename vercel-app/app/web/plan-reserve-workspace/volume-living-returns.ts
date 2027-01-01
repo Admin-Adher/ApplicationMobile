@@ -47,7 +47,7 @@ export function livingReturns(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
     if([walls,doors,level.passages,level.panelTracks,level.rails,level.openings,level.posts,sliders,
       level.slidingAccess,level.thresholds,level.jambs,level.sideAccess,level.suiteAccess,level.halls,
       level.swingPairs].some(g=>g?.some(q=>!known.includes(q)&&overlaps([q.a,q.b])))||
-      [level.bayCabinets,level.wardrobes,level.consoles,level.benches,level.stairs,level.chairs,
+      [level.wallHatches,level.wallPanels,level.bayCabinets,level.wardrobes,level.consoles,level.benches,level.stairs,level.chairs,
         level.sofas,level.beds,level.armchairs,level.serviceVoids,level.fittings?.map(t=>t.ring),
         level.sittingPieces?.map(t=>t.ring),island.seats].some(g=>g?.some(overlaps)))continue;
     const band=(x:number,y:number,r:number,b:number)=>{
@@ -71,8 +71,16 @@ export function livingReturns(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
 
     const box=(x:number,y:number,r:number,b:number)=>[point(x,y),point(r,y),point(r,b),point(x,b)];
     const along=(x:number,y:number,r:number,b:number)=>[point(x,y),point(x,b),point(r,b),point(r,y)];
+    // Resolve the two returns of the dining recess independently of the
+    // heavy dashed site perimeter. The cabinet runs up to the lining.
+    const inset=band(10.3,42,10.3,79)>71&&band(12.8,42,12.8,79)>135&&
+      band(1.8,42,1.8,79)>48&&band(8.4,42,8.4,79)>46;
+    const back=inset?10.2:8.3,lip=inset?12.8:10.6;
     const cabinets=[along(0,-77.4,13.9,-63.3),along(0,-63.3,8.5,-50.4),along(0,-50.4,13.9,-10),
-      along(-3.3,40.2,8.3,80),along(9.8,149.5,1.7,172.5)];
+      along(-3.3,40.2,back,80.2),along(9.8,149.5,1.7,172.5)];
+    // Storage geometry is back-first. The island and dining fronts
+    // face the room, the box behind the partition faces the recess.
+    for(const cabinet of cabinets)cabinet.reverse();
     if(!cabinets.every(q=>q.every(p=>footprints.some(t=>insideRoom(p,t)))))continue;
     const out=walls.filter(q=>![tip,outer,top,cap,left,right,ledge,edge].includes(q));
     const line=(x:number,y:number,r:number,b:number,g:number)=>({a:point(x,y),b:point(r,b),widthPct:g*Math.sqrt(d)*100/w});
@@ -81,12 +89,33 @@ export function livingReturns(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
     vert(14,19.5,-82.6,-10);vert(8.5,14,-63.3,-50.4);
     horiz(-.7,19.5,-10,-6.5);vert(-.7,.7,-6.5,0);
     vert(-.7,.7,24.18,30.4);horiz(-.7,19.5,30.4,32.2);
-    vert(-.7,1.5,32.2,38.4);horiz(-.7,10.6,38.4,40.2);
-    vert(8.3,10.6,40.2,80);vert(17.5,19.5,32.2,96);
-    horiz(-.9,10.6,80,82);vert(-.9,1.7,82,215.2);
-    vert(9.5,19.5,96,106);vert(14,19.5,106,270.8);
+    vert(-.7,1.5,32.2,38.4);horiz(-.7,lip,38.4,40.2);
+    vert(back,lip,40.2,80.2);vert(17.5,19.5,32.2,96);
+    horiz(-.9,lip,80.2,82);vert(-.9,1.7,82,215.2);
+    vert(9.6,19.5,96,106);vert(14,19.5,106,270.8);
     horiz(1.7,14,147.4,149.5);horiz(1.7,14,172.5,174.7);
     horiz(-.9,11.4,215.2,217.6);vert(9,11.4,217.6,230.5);
+    const detail:Partial<VolumeLevel>={};
+    // Keep the room wall intact. A small swing and a shallow box on its
+    // reverse indicate a recessed access face, not a walk-through doorway.
+    const hatch=band(-7,101.5,-1,101.5)>42&&band(4.5,95,4.5,101)>46&&
+      band(2,94.5,4,94.5)>46&&band(2,101.4,4,101.4)>46&&band(-1,95,-1,101)>65;
+    if(hatch)detail.wallHatches=[...level.wallHatches??[],along(-1.35,94.1,4.5,101.8)];
+    // The thin rectangle facing the sofa is distinct from the hatched
+    // recess behind it. Its purpose and mounting height are not labelled.
+    if(band(-2,143,-2,179)>39&&band(-3,143,-3,179)<24&&band(7.6,150,7.6,171)>49)
+      detail.wallPanels=[...level.wallPanels??[],along(-2.1,142.6,-.9,179.5)];
+    const pockets:Point[][]=[];
+    if(inset&&band(14.4,69,14.4,76)>115&&band(16.1,69,16.1,76)>98&&
+       band(13,78,17,78)>115){
+      horiz(lip,17.5,76.4,78.1);
+      vert(14.4,16.2,68.2,76.4);
+      pockets.push(box(lip,32.2,17.5,68.2),box(lip,68.2,14.4,76.4),box(16.2,68.2,17.5,76.4));
+    }
+    if(band(9.6,114,9.6,146)>53&&band(9.6,177,9.6,213)>53&&band(9.6,98,9.6,105)>130){
+      pockets.push(box(1.7,82,9.6,147.4),box(9.8,149.5,14,172.5),box(1.7,174.7,9.6,215.2));
+    }
+    if(pockets.length)detail.serviceVoids=[...level.serviceVoids??[],...pockets];
     const consoles=[...level.consoles??[]];
     // Require all four upright strokes. Do not extrapolate the row
     // behind the island from the hob, a revision cloud or the seat count.
@@ -94,10 +123,10 @@ export function livingReturns(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
       const y=rel(island.top[0])[1],z=rel(island.top[1])[1];
       const edgeY=(x:number)=>y+(z-y)*(x+116)/94;
       for(const [a,b] of [[-87,-63.4],[-63.4,-47.8],[-47.8,-26.2]])
-        consoles.push([point(a,-62.2),point(b,-62.2),point(b,edgeY(b)),point(a,edgeY(a))]);
+        consoles.push([point(a,edgeY(a)),point(b,edgeY(b)),point(b,-62.2),point(a,-62.2)]);
     }
     const insets=(level.livingInsets??[]).filter(q=>!bank(q,0,32.2,16.7,72.8));
-    return {...level,structuralWalls:out,consoles,bayCabinets:[...level.bayCabinets??[],...cabinets],
+    return {...level,...detail,structuralWalls:out,consoles,bayCabinets:[...level.bayCabinets??[],...cabinets],
       sliders:sliders.map(q=>q===lower?{...q,frameCut:true,widthPct:7.4*Math.sqrt(d)*100/w}:q),
       livingInsets:[...insets,box(-139,72.7,-.9,223.6),box(-.9,217.6,9,223.6)]};
   }
