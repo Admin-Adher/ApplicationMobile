@@ -100,18 +100,20 @@ export function wellAccess(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
     const line=(x:number,y:number,r:number,s:number,g:number)=>({a:p(x,y),b:p(r,s),widthPct:g*Math.sqrt(k)*100/w});
     const horizontal=(x:number,r:number,y:number,s:number)=>kept.push(line(x,(y+s)/2,r,(y+s)/2,s-y));
     const vertical=(x:number,r:number,y:number,s:number)=>kept.push(line((x+r)/2,y,(x+r)/2,s,r-x));
+    // Same wall ratio as the lift enclosure in volume-lift-lobby.
+    const wellFace=-44.4*.126;
     horizontal(-24.6,87.5,-51.8,-46.8);
-    vertical(-24.6,-17,-46.8,-20.1);vertical(44,48,-46.8,-5.59);
+    vertical(-24.6,-17,-46.8,-20.1);vertical(44,48,-46.8,wellFace);
     vertical(83,87.5,-46.8,50.1);horizontal(72.8,83,47,50.1);
-    horizontal(-24.6,-5.59,-2.2,1.1);
+    horizontal(-24.6,wellFace,-2.2,1.1);
     // Cabinet backs and the short solid pier beside the landing.
-    vertical(-9.4,-5.59,1.1,50.1);vertical(-9.4,-5.6,50.1,137.8);
+    vertical(-9.4,wellFace,1.1,50.1);vertical(-9.4,-5.6,50.1,137.8);
     horizontal(-23,-9.4,60.9,63.5);vertical(-24.6,-22,63.5,76.8);
     horizontal(-22,-9.4,74.5,76.8);vertical(-12.5,-9.4,76.8,116.8);horizontal(-24.6,-9.4,116.8,127.6);
     vertical(-24.6,-21,127.6,137.8);horizontal(-21,-9.4,135,137.8);
     horizontal(-5.6,1,87.8,90);horizontal(25,87.5,87.8,90);
     vertical(29,31.5,90,97);horizontal(31.5,43,94.5,97);
-    vertical(40.5,43,90,94.5);vertical(29,31.5,114.3,167.9);
+    vertical(40.5,43,90,94.5);vertical(29,31.5,114.3,166);
     horizontal(31.5,43,114.3,124.4);horizontal(43,83,120.4,126);horizontal(41.2,43,124.4,126);
     vertical(83,87.5,90,130.6);vertical(38,41.2,124.4,170.2);
     horizontal(-23,-2,166,170);horizontal(19,38,166,170);
@@ -192,8 +194,8 @@ export function wellAccess(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
         p(87.5,238.5),p(boundaryExit,238.5),...boundary.slice(end+1)];
       // Preserve the casement and its reveal. The two sides of the
       // partition turn independently at the pocket and at the WC.
-      vertical(83,87.5,143.6,172);vertical(82.2,87.5,172,212);
-      vertical(81,87.5,212,217.4);vertical(81,87.5,230.4,238.5);
+      vertical(83,87.5,143.6,172);vertical(82.2,87.5,172,212.1);
+      vertical(81,87.5,212.1,217.4);vertical(81,87.5,230.4,238.5);
       extra.openings=level.openings!.map(e=>e===window?{...e,a:p(84.25,217.4),b:p(84.25,230.4),casement:true}:e);
       fixed[fixed.indexOf(gate)]=line(50.9,210.7,66,210.7,2.8);
       horizontal(66,82.2,209.3,212.1);horizontal(40.9,50.9,209.3,212.1);
@@ -237,8 +239,8 @@ export function wellAccess(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
         [p(-12.5,76.8),p(-12.5,116.8),p(-27,116.8),p(-27,76.8)]],
       serviceVoids:[...level.serviceVoids??[],box(-22,63.5,-9.4,74.5),box(-21,127.6,-9.4,135),
         box(31.5,90,40.5,94.5),box(31.5,124.4,38,166),...(roomClear?[box(37.4,215.1,47.2,227)]:[])],
-      utilityInsets:[...level.utilityInsets??[],box(-17,-46.8,44,-5.59),box(-24.6,-20,-5.59,-2.2),
-        box(48,-46.8,83,-5.59),box(50,-5.59,83,50.1),box(-5.6,90,29,166),...passage?[box(-24.6,137.8,-5.6,166)]:[]],
+      utilityInsets:[...level.utilityInsets??[],box(-17,-46.8,44,wellFace),box(-24.6,-20,wellFace,-2.2),
+        box(48,-46.8,83,wellFace),box(50,wellFace,83,50.1),box(-5.6,90,29,166),...passage?[box(-24.6,137.8,-5.6,166)]:[]],
       livingInsets:[...level.livingInsets??[],box(-32,-21,-24.6,passage?242:163),...passage?[]:[box(-24.6,137.8,-5.6,162)]],
       bathInsets:[...level.bathInsets??[],box(31.5,97,43,114.3),box(43,90,83,120.4),box(41.2,126,83,168.4),
         ...roomClear?[box(40.9,172.6,82.2,209.3),box(37.8,183,40.9,205),box(50,212.1,81,235.6)]:[]],

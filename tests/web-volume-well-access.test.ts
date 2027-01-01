@@ -131,6 +131,23 @@ describe('Vestibule, dressing and adjacent WC',()=>{
     expect(JSON.stringify(level)).toBe(snapshot);
     expect(wellAccess(sheet,out)).toBe(out);
   });
+  it('ends each return at the face of the next wall',()=>{
+    const {sheet,level,p}=adjacent();
+    const out=wellAccess(sheet,level);
+    const walls=out.structuralWalls!.filter(e=>e.widthPct).map(({a,b,widthPct})=>{
+      const dx=a.x===b.x?widthPct!/2:0,dy=a.y===b.y?widthPct!*4/7:0;
+      return [Math.min(a.x,b.x)-dx,Math.min(a.y,b.y)-dy,Math.max(a.x,b.x)+dx,Math.max(a.y,b.y)+dy];
+    });
+    const overlap=([x,y,r,s]:number[],[l,t,u,v]:number[])=>
+      Math.min(r,u)-Math.max(x,l)>1e-6&&Math.min(s,v)-Math.max(y,t)>1e-6;
+    const gaps=[[-26,142.4,-5.7,162],[33,183,43,205],[50.9,207,66,214],[80,217.4,88,230.4],
+      [-2,165,19,175],[-5.59,173.6,20.39,241]].map(([x,y,r,s])=>[p(x,y).x,p(x,y).y,p(r,s).x,p(r,s).y]);
+    expect(walls.length).toBeGreaterThan(40);
+    for(const [i,w] of walls.entries()){
+      expect(walls.slice(i+1).filter(t=>overlap(t,w))).toEqual([]);
+      expect(gaps.filter(t=>overlap(t,w))).toEqual([]);
+    }
+  });
   for(const reason of ['jamb','blocked','swing','other'])it('respects conflicting detail '+reason,()=>{
     const {sheet,level}=adjacent(reason),out=wellAccess(sheet,level);
     expect(out.slidingAccess).toBeUndefined();
