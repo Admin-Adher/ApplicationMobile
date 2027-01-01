@@ -400,14 +400,14 @@ export async function sheetGeometry(
       const patches=traceShadedRoofs(raster,analysis.lines,level.footprints);
       if(patches.length)level={...level,roofPatches:patches};
     }
-    const {auditVolume,reviewIdentity,readReview,observe}=await import('./volume-tools');
+    const {auditVolume,checkCourt,reviewIdentity,readReview,observe}=await import('./volume-tools');
     const id=owner&&assetId?await reviewIdentity(owner,sheet.projectId,sheet.planId,assetId,
       sheet.version??'',sheet.page??1,level):undefined;
     const review=id?readReview(id):undefined;
     const watch=review?.watch??[],automatic=review?.automatic??[];
     const original=level, pixels=raster;
-    const result=auditVolume(raster,original,{watch,automatic,accessRooms,lines:analysis.lines});
-    if(review)observe(review,result.report);
+    const options={watch,automatic,accessRooms,lines:analysis.lines};
+    const result=auditVolume(raster,original,options);
     const symbols=(analysis as PlanAnalysis&{serviceSymbols?:unknown}).serviceSymbols;
     const furnish=(v:VolumeLevel)=>{
       // New revisions may not yet have a prepared vector overlay. Read
@@ -479,7 +479,12 @@ export async function sheetGeometry(
       const terrace=poolTerrace(pixels,sanitary?wellAccess(pixels,joined):joined,analysis.lines);
       return sanitary?sittingRoom(pixels,readingCorner(pixels,terrace)):terrace;
     };
-    level={...withEnvelope(finish(result.level,watch),analysis.lines,analysis.partial),quality:{report:result.report,review}};
+    const finished=withEnvelope(finish(result.level,watch),analysis.lines,analysis.partial);
+    const checked=finished.envelope?.kind==='garden'&&!review?.vote
+      ?checkCourt(raster,finished,analysis,result.report,options,auditVolume)
+      :{level:finished,report:result.report};
+    if(review)observe(review,checked.report);
+    level={...checked.level,quality:{report:checked.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
     // pass. An explicit local assessment takes precedence for this page.
     if(review)study=()=>({sheet:pixels,rooms:accessRooms??rooms});

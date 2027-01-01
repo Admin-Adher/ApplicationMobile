@@ -21,3 +21,5 @@ export { reviewIdentity, readReview, observe } from './volume-learning';
 export { withoutBoothFronts } from './volume-dining-booths';
 export { repairBoothSlab } from './volume-booth-slab';
 export { recoverKitchenFloor } from './volume-kitchen';
+
+export { checkCourt } from './volume-court-check';
