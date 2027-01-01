@@ -2,6 +2,8 @@ import {sittingRoom} from './volume-sitting-room';
 import {withEnvelope} from './volume-envelope';
 import {readingCorner} from './volume-reading-corner';
 import {poolTerrace} from './volume-pool-terrace';
+import {angledDeck} from './volume-angled-deck';
+import {tileOpenings} from './volume-tile-openings';
 import {wellAccess} from './volume-well-access';
 import {facadeJoints} from './volume-facade-joints';
 import {sleepingTraces} from "./volume-sleeping-traces";
@@ -29,7 +31,7 @@ import {bedroomCasework} from './volume-bedroom-casework';
 import {mirroredPartitions} from './volume-mirrored-partitions';
 import {printedCorners} from './volume-printed-corners';
 import {offsetEntry,twinReturns} from './volume-offset-entry';
-import {recessRails} from './volume-recess-rails';
+import {recessRails,recessJambs} from './volume-recess-rails';
 import {cabinAccess} from './volume-cabin-access';
 import {dressingLanding} from './volume-dressing-landing';
 import {skewLounge} from './volume-skew-lounge';
@@ -482,15 +484,17 @@ export async function sheetGeometry(
       const base=partitionMemory(pixels,pools);
       const recovered=twinBays(pixels,base,sanitary);
       const joined=facadeJoints(pixels,sleepingTraces(pixels,recovered));
-      const terrace=poolTerrace(pixels,sanitary?wellAccess(pixels,joined):joined,analysis.lines);
+      const deck=angledDeck(pixels,sanitary?wellAccess(pixels,joined):joined);
+      const terrace=poolTerrace(pixels,deck,analysis.lines);
       const access=offsetEntry(pixels,recessRails(pixels,terrace));
       const seating=loggiaSeating(pixels,sanitary?sittingRoom(pixels,readingCorner(pixels,access)):access);
       const lounge=skewLounge(pixels,seating);
-      return sanitary?cabinAccess(pixels,dressingLanding(pixels,twinReturns(pixels,lounge))):lounge;
+      return sanitary?recessJambs(pixels,cabinAccess(pixels,dressingLanding(pixels,twinReturns(pixels,lounge)))):lounge;
     };
     const finished=withEnvelope(finish(result.level,watch),analysis.lines,analysis.partial);
     const checked=finished.envelope?.kind==='garden'&&!review?.vote
       ?checkCourt(raster,finished,analysis,result.report,options,auditVolume)
+      :!review?.vote&&!analysis.partial?tileOpenings(raster,finished,result.report,options,auditVolume)
       :{level:finished,report:result.report};
     if(review)observe(review,checked.report);
     level={...checked.level,quality:{report:checked.report,review}};

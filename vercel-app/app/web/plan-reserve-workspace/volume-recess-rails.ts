@@ -210,3 +210,115 @@ function slattedRecess(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
   }
   return level;
 }
+
+// Do this after furnishing the recess. The original, untrimmed tracks
+// establish the room axes, but the glass ends on the faces of the jambs.
+export function recessJambs(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
+  const {pixels,width:w,height:h}=sheet,{structuralWalls:walls,sliders,rails,slidingAccess,thresholds}=level;
+  if(level.purpose||level.cover||!level.footprints?.length||!walls?.length||walls.length>900||
+     !sliders?.length||sliders.length>80||!rails?.length||rails.length>128||
+     !slidingAccess?.length||slidingAccess.length>128||!thresholds?.length||thresholds.length>128||
+     !Number.isInteger(w)||!Number.isInteger(h)||Math.min(w,h)<200||Math.max(w,h)>2400||pixels.length!==w*h)return level;
+  const {abs,min,max}=Math;
+  for(const rail of rails)for(const origin of [rail.a,rail.b]){
+    const end=origin===rail.a?rail.b:rail.a;
+    const dx=(end.x-origin.x)*w/100,dy=(end.y-origin.y)*h/100,L=Math.hypot(dx,dy);
+    if(!(L>190&&L<660))continue;
+    const c=dx/L,s=dy/L;
+    const point=(x:number,y:number)=>({x:origin.x+(c*x-s*y)*100/w,y:origin.y+(s*x+c*y)*100/h});
+    const local=(q:Point)=>{
+      const x=(q.x-origin.x)*w/100,y=(q.y-origin.y)*h/100;
+      return {x:x*c+y*s,y:y*c-x*s};
+    };
+    const span=<T extends WallTrace>(q:T)=>{
+      const a=local(q.a),b=local(q.b);
+      return {q,l:min(a.x,b.x),r:max(a.x,b.x),t:min(a.y,b.y),b:max(a.y,b.y)};
+    };
+    const glass=sliders.map(span).filter(v=>v.b-v.t<2&&v.t>.035*L&&v.b<.09*L);
+    const short=glass.find(v=>v.q.panels===2&&abs(v.l)<2&&v.r>.2*L&&v.r<.33*L);
+    const wide=glass.find(v=>v.q.panels===4&&v.l>.4*L&&v.l<.6*L&&abs(v.r-L)<.04*L);
+    if(!short||!wide||!rails.map(span).some(v=>abs(v.l-short.r)<2&&abs(v.r-wide.l)<2&&
+       v.t>0&&v.b-v.t<1&&v.b<short.t))continue;
+    const side=slidingAccess.map(span).find(v=>v.l>wide.l+1&&v.r<wide.l+5&&v.r-v.l<.5&&
+      v.t>wide.b&&v.b<.32*L&&v.b-v.t>.05*L);
+    if(!side)continue;
+    const sill=thresholds.map(span).filter(v=>abs(v.l-side.l)+abs(v.r-side.r)+abs(v.t-side.t)+abs(v.b-side.b)<.3);
+    if(sill.length!==1)continue;
+    const traces=walls.map(span).filter(v=>v.r-v.l<.6);
+    const flank=traces.find(v=>abs(v.l)<1&&abs(v.t)<1&&v.b>short.b*3);
+    const head=traces.find(v=>abs(v.l-wide.l)<1&&v.t<wide.t&&abs(v.b-side.t)<1);
+    const rear=traces.find(v=>abs(v.l-wide.l)<1&&abs(v.t-side.b)<1&&v.b-v.t>side.b-side.t);
+    if(!flank?.q.widthPct||!head||!rear||head.q.widthPct||rear.q.widthPct)continue;
+    const g=flank.q.widthPct*w/100,x=(side.l+side.r)/2;
+    if(!(g>2.6&&g<7&&short.b>3*g&&short.b<7*g))continue;
+    const ink=(x:number,y:number)=>{
+      const i=Math.floor(origin.x*w/100+c*x-s*y),j=Math.floor(origin.y*h/100+s*x+c*y);
+      if(i<0||i>=w||j<0||j>=h)return 0;
+      const z=pixels[i+j*w];
+      return 255-max(z&255,z>>>8&255,z>>>16&255);
+    };
+    const mean=(sample:(f:number)=>number)=>{
+      let sum=0;
+      for(let i=0;i<24;i++)sum+=sample((i+.5)/24);
+      return sum/24;
+    };
+    const col=(u:number,a:number,b:number)=>mean(f=>ink(u,a+(b-a)*f));
+    // The corner has two fine uprights and a clear strip beyond them.
+    // Ignore coloured revision marks by using the lightest RGB channel.
+    const rib=(u:number)=>col(u,.18*short.b,.55*short.b);
+    let face=0,score=0;
+    for(let u=g*1.6;u<g*2.7;u+=.125){
+      const value=rib(u)+rib(u-.62*g)-rib(u-.33*g)-rib(u+.75*g);
+      if(value>score&&rib(u)>175&&rib(u-.62*g)>115&&rib(u-.33*g)<105&&rib(u+.75*g)<55){
+        score=value;face=u;
+      }
+    }
+    const peak=(lo:number,hi:number,test:(y:number)=>number,required:number)=>{
+      let at=NaN;
+      for(let y=lo;y<hi;y+=.125){
+        const n=test(y);
+        if(n>required){required=n;at=y;}
+      }
+      return at;
+    };
+    const cap=peak(short.b+.35*g,short.b+.9*g,y=>mean(f=>ink(g+(face-g)*f,y)),130);
+    if(!face||!Number.isFinite(cap)||mean(f=>ink(g+(face-g)*f,cap+g*1.7))>100)continue;
+    // Both stops of the side slider must show the same pair of solid
+    // faces, separated by a clear opening around the measured track.
+    let half=0,best=0;
+    for(let d=g*.52;d<g*.94;d+=.125){
+      const value=min(...[x-d,x+d].map(u=>min(col(u,wide.b+g,side.t-g),col(u,side.b+g,rear.b-2*g))));
+      if(value>best){best=value;half=d;}
+    }
+    if(best<160||col(x,side.t+g,side.b-g)<145||[x-half,x+half].some(u=>col(u,side.t+g,side.b-g)>65)||
+       col(x+half+g*.6,wide.b+g,side.t-g)>75||col(x-half-g*.6,wide.b+g,side.t-g)>75)continue;
+    const top=peak(head.t+.65*g,wide.t-.35*g,y=>mean(f=>ink(x+(2*f-1)*half,y)),170);
+    if(!Number.isFinite(top)||mean(f=>ink(x+(f-.5)*half,top-half))>100)continue;
+    const crosses=(v:ReturnType<typeof span>)=>
+      (v.l<face&&v.r>g/2&&v.t<cap&&v.b>0)||(v.l<x+half&&v.r>wide.l+1&&v.b>head.t&&v.t<rear.b);
+    // A transverse wall may already butt against the rear jamb.
+    if(walls.filter(q=>q!==flank.q&&q!==rear.q&&q!==head.q).map(span).some(v=>crosses(v)&&
+       !(v.t>side.b&&v.b-v.t<1&&v.l<wide.l&&v.r<x+half+1))||
+       [level.doors,level.passages,level.halls,level.jambs,level.openings,level.posts,level.panelTracks,
+        level.suiteAccess,level.sideAccess,level.swingPairs,sliders.filter(q=>q!==short.q&&q!==wide.q),
+        slidingAccess.filter(q=>q!==side.q),thresholds.filter(q=>q!==sill[0].q)]
+        .some(group=>group?.map(span).some(crosses)))continue;
+    const trim=(q:WallTrace,u:number)=>{
+      const a=local(q.a),b=local(q.b);
+      const tip=point(u,a.y+(b.y-a.y)*(u-a.x)/(b.x-a.x));
+      return a.x<b.x?{...q,a:tip}:{...q,b:tip};
+    };
+    const [start,stop]=local(side.q.a).y<local(side.q.b).y?[side.q.a,side.q.b]:[side.q.b,side.q.a];
+    const out=walls.map(q=>{
+      if(q===flank.q)return local(q.a).y<local(q.b).y?{...q,a:point(flank.l,cap)}:{...q,b:point(flank.l,cap)};
+      if(q===head.q)return {a:point(x,top),b:start,widthPct:2*half*100/w};
+      if(q===rear.q)return {a:stop,b:point(x,rear.b),widthPct:2*half*100/w};
+      return q;
+    });
+    const outside=flank.l-g/2,center=(face+outside)/2;
+    out.push({a:point(center,flank.t),b:point(center,cap),widthPct:(face-outside)*100/w});
+    return {...level,structuralWalls:out,sliders:sliders.map(q=>
+      q===short.q?trim(q,face):q===wide.q?trim(q,x+half):q)};
+  }
+  return level;
+}

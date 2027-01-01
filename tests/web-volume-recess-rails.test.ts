@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import type {VolumeLevel} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
-import {recessRails} from '../vercel-app/app/web/plan-reserve-workspace/volume-recess-rails';
+import {recessJambs,recessRails} from '../vercel-app/app/web/plan-reserve-workspace/volume-recess-rails';
 
 function fixture(angle=0,omit=''){
   const width=550,height=400,pixels=new Uint32Array(width*height).fill(0xffffffff);
@@ -154,4 +154,70 @@ describe('Adjacent balcony and flush glazing',()=>{
     const {sheet,level}=balcony(reason);
     expect(recessRails(sheet,level)).toBe(level);
   });
+});
+
+function tracedJambs(angle=0,omit=''){
+  const width=1150,height=560,pixels=new Uint32Array(width*height).fill(0xffffffff);
+  const c=Math.cos(angle),s=Math.sin(angle);
+  const p=(x:number,y:number)=>({x:(400+c*x-s*y)*100/width,y:(200+s*x+c*y)*100/height});
+  const local=(q:{x:number;y:number})=>{
+    const x=q.x*width/100-400,y=q.y*height/100-200;
+    return {x:x*c+y*s,y:y*c-x*s};
+  };
+  const line=(x:number,y:number,r:number,b:number)=>({a:p(x,y),b:p(r,b)});
+  const track=line(166,76,166,52);
+  const level:VolumeLevel={id:'unit',label:'',width,height,pins:[],rooms:[],
+    footprints:[[p(-2,0),p(320,0),p(320,200),p(-2,200)]],
+    rails:[line(320,0,0,0),line(82,12,164,12)],
+    sliders:[{...line(82,18,0,18),panels:2},{...line(164,20,318,20),panels:4}],
+    structuralWalls:[{...line(0,160,0,0),widthPct:400/width},line(164,12,164,52),line(164,76,164,180),
+      line(82,12,82,120),line(82,93,164,93)],
+    slidingAccess:[track],thresholds:[{...track}]};
+  for(let j=80;j<470;j++)for(let i=310;i<640;i++){
+    const x=(i+.5-400)*c+(j+.5-200)*s,y=(j+.5-200)*c-(i+.5-400)*s;
+    const corner=y>=0&&y<21&&(Math.abs(x-8)<.65||omit!=='rib'&&Math.abs(x-5.5)<.65);
+    const cap=omit!=='cap'&&x>=0&&x<=8.5&&Math.abs(y-21)<.8;
+    const side=omit!=='side'&&Math.abs(Math.abs(x-166)-2.7)<.75&&
+      (y>=17&&y<=52||y>=76&&y<=180);
+    const head=omit!=='head'&&Math.abs(x-166)<3&&Math.abs(y-17)<.8;
+    const leaf=y>=52&&y<=76&&Math.abs(x-166)<(omit==='solid'?3:.85);
+    if(corner||cap||side||head||leaf)pixels[j*width+i]=corner&&omit==='annotation'?0xff0000ff:0xff000000;
+  }
+  return {sheet:{width,height,pixels},level,track,line,local};
+}
+
+describe('Recess jambs and clear spans',()=>{
+  it.each([0,.31,-.23])('cuts the glass at the measured faces, preserving both wall and track axes (%f)',angle=>{
+    const {sheet,level,track,local}=tracedJambs(angle);
+    const result=recessJambs(sheet,level);
+    const [west,head,rear,divider,back,corner]=result.structuralWalls!;
+    const [short,wide]=result.sliders!;
+    expect(result.structuralWalls).toHaveLength(6);
+    expect(local(west.b).x).toBeCloseTo(0);
+    expect(local(west.b).y).toBeCloseTo(local(corner.b).y);
+    const half=corner.widthPct!*sheet.width/200;
+    expect(local(corner.a).x-half).toBeCloseTo(-2);
+    expect(local(corner.a).x+half).toBeCloseTo(local(short.b).x);
+    expect(Math.abs(local(short.b).x-8)).toBeLessThan(.7);
+    expect(Math.abs(local(head.a).y-17)).toBeLessThan(1.2);
+    expect(local(wide.a).x).toBeCloseTo(local(head.a).x+head.widthPct!*sheet.width/200);
+    expect(head.b).toBe(track.b);
+    expect(rear.a).toBe(track.a);
+    expect([divider,back]).toEqual(level.structuralWalls!.slice(3));
+    expect(result.rails).toBe(level.rails);
+    expect(result.thresholds).toBe(level.thresholds);
+    expect(result.slidingAccess).toBe(level.slidingAccess);
+    expect(level.structuralWalls).toHaveLength(5);
+    expect(recessJambs(sheet,result)).toBe(result);
+  });
+  it.each(['rib','annotation','cap','side','solid','head','door','wall','track','sill','gauge'])(
+    'keeps existing geometry when a jamb is unconfirmed or disputed (%s)',reason=>{
+      const {sheet,level,line}=tracedJambs(0,reason);
+      if(reason==='door')level.doors=[line(166,30,166,48)];
+      if(reason==='wall')level.structuralWalls!.push(line(2,10,14,10));
+      if(reason==='track')level.slidingAccess!.push(line(0,5,8,5));
+      if(reason==='sill')level.thresholds=undefined;
+      if(reason==='gauge')level.structuralWalls![1].widthPct=.2;
+      expect(recessJambs(sheet,level)).toBe(level);
+    });
 });
