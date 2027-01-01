@@ -1,5 +1,6 @@
 'use client';
 
+import { planPdfTransport } from '../../../lib/plan-pdf-transport';
 let pdfJsModulePromise: Promise<any> | null = null;
 
 const LOCAL_PDF_WORKER_SRC = new URL(
@@ -34,7 +35,9 @@ export function createDedicatedPdfLoadingTask(pdfjs: any, source: Record<string,
   const worker = prepared ?? new pdfjs.PDFWorker();
   const loadingTask = pdfjs.getDocument({
     BinaryDataFactory: LocalPdfData, useWorkerFetch: false,
-    ...source, worker,
+    ...source,
+    ...(typeof source.url === 'string' ? planPdfTransport(source.url) : undefined),
+    worker,
   });
   let destroyPromise: Promise<void> | null = null;
 
