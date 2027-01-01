@@ -1,3 +1,4 @@
+import {completeBaySuite} from './volume-bay-suite';
 import {dimensionSpan,shadedApron} from './volume-glazed-rim';
 import type {SheetPixels} from '../../../../lib/copilot/plan-extract-raster';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
@@ -359,13 +360,17 @@ export function doubleFront(sheet:SheetPixels,level:VolumeLevel,lines:[number,nu
       stagger:(direction>0?1:-1) as 1|-1,widthPct:width*scale*100/w,
     });
     const reverse=a!==wide.a;
-    return {...level,structuralWalls:next,serviceVoids,doors,
+    const joined:VolumeLevel={...level,structuralWalls:next,serviceVoids,doors,
       ...(detail?{rails}:{}),
       ...(exterior?{roofPatches:[...level.roofPatches??[],apron.patch],
         ...(apron.drain?{roofOutlets:[...level.roofOutlets??[],apron.drain]}:{})}:{}),
       sliders:sliders.map(q=>q===wide&&detail?
         {...q,a:p(reverse?endX:startX,2),b:p(reverse?startX:endX,2),...track(hand,8)}:
         q!==short?q:{...q,a:p(start?185:278,0),b:p(start?278:185,0),panels:2,...(detail?track(-hand,4):{})})};
+    if(!detail||!span)return joined;
+    const axis={a:p(startX,2),b:p(endX,2)};
+    const aligned=frame(sheet,axis,hand,180);
+    return completeBaySuite(joined,{...aligned,hand,unit:aligned.scale*100/w},lines);
   }
   return level;
 }
