@@ -74,3 +74,28 @@ describe('Independent registered wings',()=>{
     }
   });
 });
+
+describe('Bridge at a recessed threshold',()=>{
+  it.each([0,.31])('trims the near edge to the footprint at rotation %s and keeps the landing',angle=>{
+    const {sheet,level,p,bar,rect}=sample(angle);
+    const bridge=[p(275,-155),p(436,-150),p(411,-231),p(265,-235)];
+    level.structuralWalls!.push(bar(243,-232,263.5,-232,3),bar(243,-185,263.5,-185,3));
+    level.doors!.push(bar(244,-224,244,-193));
+    level.roofPatches=[[p(264,-154),p(296,-153),p(290,-70),p(264,-70)],
+      [bridge[1],p(470,-150),p(460,-75)],[bridge[2],p(400,-235),p(402,-260)]];
+    level.stairRuns=[{steps:20,ascent:-1,arrival:true,exterior:{
+      entry:rect(345,-154,370,-140),tail:rect(345,-110,370,-65),lowerSteps:8,bridge}}];
+    const out=finishWings(sheet,level);
+    const q=out.stairRuns![0].exterior!.bridge!;
+    expect(q[0].x).toBeCloseTo(p(264,-154).x);
+    expect(q[0].y).toBeCloseTo(p(264,-154).y);
+    expect(q[3].x).toBeCloseTo(p(264,-235-4/146).x);
+    expect(q.slice(1,3)).toEqual(bridge.slice(1,3));
+    expect(out.doors).toBe(level.doors);
+    expect(out.wingFloors![0].patches[0].points[2].x).toBeCloseTo(p(264,-185).x);
+    level.roofPatches.shift();
+    expect(finishWings(sheet,level).stairRuns![0].exterior!.bridge).toBe(bridge);
+    level.structuralWalls!.pop();
+    expect(finishWings(sheet,level).stairRuns![0].exterior!.bridge).toBe(bridge);
+  });
+});

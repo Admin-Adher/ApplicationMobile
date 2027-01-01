@@ -32,6 +32,7 @@ export function finishWings(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
   const len=({a,b}:Bar)=>hypot((b.x-a.x)*20,(b.y-a.y)*unit);
   const paired=new Set<Bar>();
   const seen=new Set<Point[]>();
+  let runsOut=n.stairRuns;
   for(const rim of rails){
     const L=len(rim);
     if(!rim.lip||L<100)continue;
@@ -105,7 +106,39 @@ export function finishWings(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
           patch('terrace',edge.l,edge.b,edge.r,back.t);
       }
       const entrance=doors.map(span).find(s=>vertical(s)&&abs(s.r-living.r)<width*.12&&s.t>start&&s.b<living.t);
-      if(entrance)patch('living',entrance.l-1,entrance.t,L+9,entrance.b);
+      if(entrance){
+        const head=cross.find(q=>q.g&&abs(q.l-entrance.l)<3&&q.r>entrance.l+10&&q.b<entrance.t&&entrance.t-q.b<12);
+        const sill=cross.find(q=>q.g&&abs(q.l-entrance.l)<3&&q.r>entrance.l+10&&q.t>entrance.b&&q.t-entrance.b<12);
+        const edge=head&&sill&&abs(head.r-sill.r)<1&&n.footprints.flatMap(ring=>ring.map((a,i)=>
+          span({a,b:ring[(i+1)%ring.length]}))).find(q=>vertical(q)&&abs(q.r-head.r)<1.5&&q.t<head.t&&q.b>sill.b);
+        if(head&&sill&&edge){
+          const face=(y:number)=>X(edge.s.a)+(y-Y(edge.s.a))*(X(edge.s.b)-X(edge.s.a))/(Y(edge.s.b)-Y(edge.s.a));
+          patch('living',entrance.l-1,head.t,face(entrance.t),sill.b);
+          // The end cut of a skew bridge follows the facade, not the
+          // bearing of the flight. Preserve both corners at the far wing.
+          if(runsOut&&runsOut.length<=64&&n.roofPatches&&n.roofPatches.length<=80){
+            const corners=n.roofPatches.filter(q=>q.length<=64&&q.every(valid)).flat();
+            runsOut=runsOut.map(run=>{
+              const e=run.exterior,q=e?.bridge;
+              if(!run.arrival||!e?.tail||q?.length!==4||!q.every(valid))return run;
+              const [a,b,c,d]=q,spanY=Y(a)-Y(d);
+              if(spanY<32||spanY>width||Y(d)>head.t||head.t-Y(d)>8||Y(a)<sill.b||
+                X(a)<edge.l+1||X(a)>edge.r+spanY*.24||abs(X(d)-edge.r)>3||
+                X(b)-X(a)<spanY||X(c)-X(d)<spanY||abs(Y(b)-Y(a))>spanY*.15||abs(Y(c)-Y(d))>spanY*.15)return run;
+              const roof=corners.find(t=>abs(X(t)-face(Y(t)))<.7&&abs(Y(t)-Y(a))<3);
+              if(!roof||![b,c].every(t=>corners.some(r=>len({a:t,b:r})<.6)))return run;
+              const extend=(l:Point,r:Point)=>{
+                const u=X(l)-face(Y(l)),v=X(r)-face(Y(r));
+                const y=Y(l)-u*(Y(r)-Y(l))/(v-u);
+                return p(face(y),y);
+              };
+              const lo=extend(a,b),hi=extend(d,c);
+              if(!valid(lo)||!valid(hi)||abs(Y(lo)-Y(roof))>3||Y(hi)>head.t)return run;
+              return {...run,exterior:{...e,bridge:[p(face(Y(roof)),Y(roof)),b,c,hi]}};
+            });
+          }
+        }else patch('living',entrance.l-1,entrance.t,L+9,entrance.b);
+      }
     }else{
       // A central room with sleeping wings on both sides.
       const west=windows.find(s=>s.r<living.l),east=windows.find(s=>s.l>living.r);
@@ -256,7 +289,7 @@ export function finishWings(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
     }
   }
   if(!floors.length||[...repaired.values(),...extras].some(s=>!valid(s.a)||!valid(s.b)||len(s)<.5))return n;
-  return {...n,wingFloors:floors,structuralWalls:[...walls.filter(s=>!remove.has(s)).map(s=>repaired.get(s)??s),...extras],
+  return {...n,...(runsOut?{stairRuns:runsOut}:{}),wingFloors:floors,structuralWalls:[...walls.filter(s=>!remove.has(s)).map(s=>repaired.get(s)??s),...extras],
     ...(paired.size?{openings:n.openings?.map(s=>paired.has(s)?{...s,pairedProfile:true}:s)}:{}),
     fittedBacks:panels,bedsideShelves:tops,consoles:desks};
 }
