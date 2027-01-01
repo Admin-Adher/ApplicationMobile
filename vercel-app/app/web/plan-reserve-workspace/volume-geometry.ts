@@ -64,7 +64,7 @@ export type VolumeLevel = VerticalMeasures & {
   stairRuns?: StairRun[];
   baths?: Point[][];
   basins?: Point[][];
-  panelTracks?:WallTrace[];
+  panelTracks?:(WallTrace & {panels?:number})[];
   swingPairs?:WallTrace[];
   bathSurrounds?:Point[][];
   caseworkLinings?:Point[][];
@@ -155,7 +155,7 @@ type Floor = {
   doors:(WallTrace & {gauge?:number})[]; posts:PostTrace[]; rails:(WallTrace & RailDetail & {gauge?:number})[]; sliders:(WallTrace & {panels?:number;gauge?:number;stagger?:1|-1;frameCut?:boolean})[]; thresholds:WallTrace[];
   stairs:Point[][];
   stairRuns:(StairRun|undefined)[];
-  panelTracks:WallTrace[]; swingPairs:WallTrace[];
+  panelTracks:(WallTrace & {panels?:number})[]; swingPairs:WallTrace[];
   bathSurrounds?:Point[][];
   caseworkLinings?:Point[][];
   liftCars?:Point[][];
