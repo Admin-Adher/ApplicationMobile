@@ -66,12 +66,14 @@ export function loungeRenderer({width,height,rise,sine,unit,blue,detail,stone,qu
     // A soft welt, rolled shoulder and gently crowned seat. The silhouette
     // is a superellipse, fitted to the actual seat width and depth.
     const cushion=(l:number,t:number,r:number,b:number,z:number,h:number,body:RGB,lid:RGB,
-      exponent=.32,lean=0,welt:RGB=piping)=>{
+      exponent=.32,lean=0,welt:RGB=piping,incline=0)=>{
       const n=close?24:fine?16:8;
       const curve=(x:number)=>Math.sign(x)*Math.pow(Math.abs(x),exponent);
       const radii=Array.from({length:n},(_,i)=>[curve(Math.cos(tau*i/n)),curve(Math.sin(tau*i/n))]);
-      const ring=(s:number,scale:number)=>radii.map(([x,y])=>
-        vertex((l+r+(r-l)*x*scale)/2,(t+b+(b-t-Math.abs(lean))*y*scale)/2+lean*(.5-s),mix(z,h,s)));
+      const ring=(s:number,scale:number)=>radii.map(([x,y])=>{
+        const v=(t+b+(b-t-Math.abs(lean))*y*scale)/2+lean*(.5-s);
+        return vertex((l+r+(r-l)*x*scale)/2,v,mix(z,h,s)+incline*(v-t));
+      });
       const foot=ring(0,.92),belt=ring(.69,1),crown=ring(1,fine?.76:.92);
       if(fine){
         const seam=ring(.18,.997),lip=ring(.77,1),roll=ring(.95,.938);
@@ -288,12 +290,24 @@ export function loungeRenderer({width,height,rise,sine,unit,blue,detail,stone,qu
     }
     face(prev,wood,.9,false);
   }
-  function patioPiece(q:Point[],seat:boolean,slats=false){
+  function patioPiece(q:Point[],seat:boolean,slats=false,pool=false){
     if(q.length!==4)return;
     const f=frame(seat?[q[0],q[3],q[2],q[1]]:q);
     if(!f)return;
     if(seat)chair(f,slats);
-    else lowTable(f,true);
+    else if(pool){
+      // A low square table with a raised timber lip, inset stone and
+      // the small circular detail at the centre of the printed square.
+      f.legs(.35,.052,.149,.149);
+      f.slab(.09,.07,.131,.153,wood,oak);
+      f.slab(.057,.085,.31,.351,shade,bronze);
+      f.slab(.002,.093,.351,.407,wood,honey);
+      f.slab(.046,.068,.407,.412,bronze,bronze);
+      f.slab(.064,.056,.412,.416,stoneEdge,stone);
+      f.disk(.171,.416,.432,bronze,brass);
+      f.disk(.142,.432,.438,metal,ceramic);
+      f.disk(.096,.438,.448,ceramic,piping);
+    }else lowTable(f,true);
   }
 
   // The elongated padded seat has a transverse pillow seam at CD.
@@ -309,7 +323,7 @@ export function loungeRenderer({width,height,rise,sine,unit,blue,detail,stone,qu
 
   // The PDF reader confirms five longitudinal slats. Fold each slat
   // at the same hinge as the two side rails.
-  function deckChair({vertex,legs,box}:Frame){
+  function deckChair({vertex,legs,box,cushion,fine}:Frame,padded=false){
     legs(.315,.041,.117,.165);
     for(const t of [.121,.509,.813])box(.06,t,.94,t+.075,.262,.315,wood,oak);
     const z=(v:number)=>.35+Math.max(0,v-.59)*.91;
@@ -330,10 +344,21 @@ export function loungeRenderer({width,height,rise,sine,unit,blue,detail,stone,qu
       board(u,.012,u+.148,.59,0,.042,lid);
       board(u,.59,u+.148,.988,0,.042,lid);
     }
+    if(padded){
+      // Follow the timber hinge. Keep the two pads separate and the
+      // headrest tangent to the inclined frame, even on a mirrored pair.
+      cushion(.075,.015,.925,.585,.39,.485,sand,linen,.19,0,piping);
+      cushion(.075,.597,.925,.985,z(.597)+.04,z(.597)+.135,sand,linen,.19,0,piping,.91);
+      cushion(.133,.738,.867,.884,z(.738)+.132,z(.738)+.21,green,sage,.39,0,linen,.91);
+      if(fine){
+        for(const v of [.752,.862])cushion(.16,v,.84,v+.009,z(v)+.195,z(v)+.212,deep,green,.24,0,sage,.91);
+        for(const x of [.029,.919])box(x,.564,x+.052,.613,.337,.39,bronze,brass);
+      }
+    }
   }
 
   // Vector fittings store the back of a chair on CD.
-  function loungeFitting(kind:string,q:Point[]){
+  function loungeFitting(kind:string,q:Point[],padded=false){
     switch(kind){
       case 'diningRound':case 'roundStand':{
         const f=frame(q);
@@ -346,7 +371,7 @@ export function loungeRenderer({width,height,rise,sine,unit,blue,detail,stone,qu
         if(f){
           if(kind==='deckSeat')couch(f,undefined,true);
           else if(kind==='paddedSeat')chaise(f);
-          else if(kind==='deckChair')deckChair(f);
+          else if(kind==='deckChair')deckChair(f,padded);
           else chair(f);
         }
         break;

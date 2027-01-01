@@ -10,7 +10,7 @@ import {resolveServiceConflicts} from './volume-service-conflicts';
 const kinds=['closetBay','bathTub','vanitySingle','vanityDouble','vanityRight','shower','bidetBowl','wcBowl','washBasin','shirtPress','collarPress','formFinisher','trouserFinisher','frontUnit',
   'diningRound','diningRect','paddedSeat','diningSquare','diningChair','deckSeat','deckChair','roundStand','bedStand','conveyor','cart','stand','desk','press','machine','washer','drain','sink','worktop','monitor','chair','rack'] as const;
 export type FittingKind=typeof kinds[number];
-export type Fitting={kind:FittingKind;ring:Point[];room:string;backReach?:number;basinSpan?:[number,number];showerFloor?:Point[];showerBacking?:[number,number]};
+export type Fitting={kind:FittingKind;ring:Point[];room:string;poolCushion?:boolean;backReach?:number;basinSpan?:[number,number];showerFloor?:Point[];showerBacking?:[number,number]};
 type Room=PlanFeature&{polygon:Point[]};
 type Item=Omit<Fitting,'room'>;
 const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);

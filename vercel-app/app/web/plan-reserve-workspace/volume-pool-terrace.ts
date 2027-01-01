@@ -111,7 +111,7 @@ export function poolTerrace(sheet:SheetPixels,level:VolumeLevel,lines:PlanAnalys
     const inside=(t:Point)=>footprints.reduce((hit,q)=>hit!==insideRoom(t,q),false);
     if(occupied.some(q=>q.some(near)||insideRoom(p(x+11,y+22),q)||insideRoom(p(x+46,y+22),q))||
       !seats.every(q=>q.every(inside))||walls?.some(e=>near(e.a)||near(e.b)))continue;
-    for(const ring of seats){fittings.push({kind:'deckChair',ring,room:''});occupied.push(ring);}
+    for(const ring of seats){fittings.push({kind:'deckChair',ring,room:'',poolCushion:true});occupied.push(ring);}
     const table=box(x+23,y+4.4,11,11);
     if(coffeeTables.length<80&&min(...border(x+23,y+4.4,11,11))>=27&&table.every(inside)){
       coffeeTables.push(table);occupied.push(table);

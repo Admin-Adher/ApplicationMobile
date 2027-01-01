@@ -24,6 +24,7 @@ function mapExterior(e:ExteriorStair,fn:(p:Point)=>Point):ExteriorStair{
 export type StairRun = {fold?:{lower:Point[];steps:number};landing?:Point[];exterior?:ExteriorStair;steps:number; ascent?:1|-1; arrival?:true; inferred?:true; paired?:true};
 type PostTrace=WallTrace & {square?:true};
 export type VolumeLevel = VerticalMeasures & {
+  envelope?:import("./volume-envelope").Envelope;
   purpose?:SheetPurpose;
   ceilingMarks?:CeilingMark[];
   elevation?:FloorElevation;
