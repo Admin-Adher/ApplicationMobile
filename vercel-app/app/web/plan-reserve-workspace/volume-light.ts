@@ -5,6 +5,7 @@ import {loungeRenderer,paintRug} from './volume-lounge-mesh';
 import {worktopRenderer} from './volume-worktop-mesh';
 import {bedRenderer} from './volume-bed-linen';
 import {material,surfaceBasis} from './volume-furniture-materials';
+import {readingLamp} from './volume-reading-lamp';
 import {bedsideRenderer,bedsideUnits,bedsideRise} from './volume-bedside-mesh';
 import {paintFinishes} from './volume-floor-materials';
 import {defaultCeiling} from './volume-heights';
@@ -786,7 +787,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     return furniture(kind,q);
   };
-  return {depth,railPixels,voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),platform,strip,bedside,serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
+  return {depth,railPixels,tableLamp:(q:Point[],desk=false)=>readingLamp(q,panel,desk ? .818*.32 : bedsideRise({rise,nominalRise,elevation:profile})/rise,blue,detail),voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),platform,strip,bedside,serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -1147,6 +1148,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         }else mesh.stair(stair.map(screen),run.steps,run.ascent,factor);
       }
       for(const q of f.wardrobes??[])mesh.wardrobe(q.map(screen));
+      for(const q of f.bedsideLights??[])mesh.tableLamp(q.map(screen));
+      for(const q of f.deskLights??[])mesh.tableLamp(q.map(screen),true);
       for(const q of f.serviceVoids??[])mesh.voidFloor(q.map(screen));
       // Cabinet detectors store the back first. The mesh models the
       // front first, including its pull and the toe recess underneath.
