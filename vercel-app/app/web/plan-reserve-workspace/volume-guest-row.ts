@@ -240,5 +240,5 @@ export function guestRow(sheet:SheetPixels,n:VolumeLevel,sanitary:boolean):Volum
     headboardBackings:n.headboardBackings?.flatMap(q=>pads.get(q)??[q]),
     ...(tops.size?{guestCounterAxes:n.insetCounters}:{}),
     insetCounters:n.insetCounters.map(q=>tops.get(q)??q),consoles:n.consoles?.map(q=>desks.get(q)??q)
-  }));
+  }),bays);
 }

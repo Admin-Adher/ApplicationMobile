@@ -186,3 +186,17 @@ describe('Paired guest bays',()=>{
     expect(guestRow(sheet,n,false).serviceVoids).toBeUndefined();
   });
 });
+
+it('retains the entry finishes with a split slab and no bedroom labels',()=>{
+  const {n,sheet,rect}=fixture();
+  n.footprints!.push(rect(139,320,173,350));
+  n.rooms=[];
+  n.stairs=[rect(135,372,165,480)];
+  const out=guestRow(sheet,n,true);
+  expect(out.footprints).toBe(n.footprints);
+  expect(out.guestFloors).toEqual([]);
+  expect(out.measuredFloors?.patches.map(z=>z.finish)).toEqual(['living','living']);
+  expect(out.measuredFloors?.patches.map(z=>z.points)).toEqual([rect(222,265,252,390),rect(388,265,418,390)]);
+  n.doors=[];
+  expect(guestRow(sheet,n,true).measuredFloors).toBeUndefined();
+});

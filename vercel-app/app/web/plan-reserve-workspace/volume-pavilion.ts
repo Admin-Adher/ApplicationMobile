@@ -198,6 +198,34 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
       }
       if(hits>=17||(suite&&hits>=11&&dry[0].x<a.k&&(opposite||piers.length>=3)))add.push({v:true,k:x,a:left.k,b:y},{v:false,k:y,a:x,b:a.k});
     }
+    // When the small jamb is fragmented, find the offset from its two
+    // shoulders instead. Require a second parallel trace behind it, a
+    // facing partition across the doorway and ink on BOTH return legs.
+    if(suite)for(const right of axes){
+      if(right.v||right.b-right.a<28||right.a<w*.38||right.a>w*.64||right.k<h*.31||right.k>h*.64)continue;
+      const left=axes.find(z=>!z.v&&abs(z.k-right.k)<9&&right.a-z.b>6&&right.a-z.b<24&&z.b-z.a>10);
+      if(!left||![...add,...axes].some(z=>!z.v&&z.a<=left.b&&z.b>=right.a&&right.k-z.k>9&&right.k-z.k<30))continue;
+      const head=axes.find(a=>a.v&&abs(a.k-right.a)<6&&a.a-right.k>23&&a.a-right.k<52&&a.b-a.a>60);
+      if(!head)continue;
+      const x=left.b-1,u=head.k;
+      if(u-x<7||u-x>23||cuts.some(z=>!z.v&&abs(z.k-right.k)<12&&z.b>x&&z.a<u)||
+        [...add,...axes].some(a=>!a.v&&a.k>right.k+4&&a.k<right.k+18&&a.a<=x+2&&a.b>=u-2))continue;
+      const door=cuts.find(z=>z.v&&abs(z.k-u)<5&&abs(z.b-head.a)<6);
+      const end=min(right.k+11,door?door.a-1:head.a-20);
+      if(end<=left.k+3||end<right.k+5)continue;
+      let down=0,across=0;
+      for(let j=1;j<=12;j++){
+        if([-3,-2,-1,0,1,2,3].some(d=>ink(x+d,left.k+(end-left.k)*j/13)))down++;
+        if([-3,-2,-1,0,1,2,3].some(d=>ink(x+(u-x)*j/13,end+d)))across++;
+      }
+      if(down<8||across<8)continue;
+      const stub=axes.find(z=>z.v&&abs(z.k-u)<5&&abs(z.a-right.k)<8&&abs(z.b-end)<8);
+      const k=stub?.k??u;
+      right.a=k;
+      if(stub){stub.a=right.k;stub.b=max(stub.b,end);}
+      else add.push({v:true,k,a:right.k,b:end});
+      add.push({v:true,k:x,a:left.k,b:end},{v:false,k:end,a:x,b:k});
+    }
     const patches=panels(w,h,[...axes,...cuts,...add],[...dry,...wet,...storage,...seeds(n.toilets,'bath'),...seeds(n.basins,'bath')],rect);
     if(!patches.length||patches.length>119)continue;
     patches.push({points:[deck[0],deck[3],deck[2],deck[1]],finish:'terrace',localGrid:true,printed:true});
@@ -206,6 +234,12 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
     for(const a of axes){
       const q=box([a.wall.a,a.wall.b]);
       if(min(q.w,q.h)<3&&a.b-a.a>1)edits.set(a.wall,{...a.wall,...segment(a)});
+      else if(a.v&&a.a===0&&q.t< -3&&q.b>0){
+        // A stair cheek may be skew to the suite. Trim on its own axis.
+        const first=local(a.wall.a).y<0;
+        const top=local(first?a.wall.a:a.wall.b),foot=local(first?a.wall.b:a.wall.a);
+        edits.set(a.wall,{...a.wall,[first?'a':'b']:P(top.x-top.y*(foot.x-top.x)/(foot.y-top.y),0)});
+      }
     }
     for(const a of add)extra.push({...segment(a),widthPct:scale*2});
     for(const q of n.headboardBackings??[]){

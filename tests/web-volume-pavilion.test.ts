@@ -90,6 +90,16 @@ describe('Suite traces',()=>{
     expect(out.posts![0].square).toBe(true);
     expect(out.guestWallView).toHaveLength(n.structuralWalls!.length);
   });
+  it('matches both shoulders when the short jamb is absent and needs both legs',()=>{
+    const {n,sheet,line}=suite();
+    n.structuralWalls=n.structuralWalls!.filter(z=>z.a.x!==z.b.x||z.a.y!==45);
+    n.structuralWalls.push(line(90,132,150,132));
+    const {pixels,width}=sheet;
+    for(let i=0;i<12;i++)pixels[(450+i)*width+503]=0xff000000;
+    expect(pavilionRooms(sheet,n).guestWallView).toHaveLength(n.structuralWalls.length);
+    for(let i=0;i<16;i++)pixels[461*width+503+i]=0xff000000;
+    expect(pavilionRooms(sheet,n).guestWallView).toHaveLength(n.structuralWalls.length+3);
+  });
   it('uses the printed offset even with an inferred jamb, without closing the adjacent door',()=>{
     const {n,sheet}=suite();
     for(let i=0;i<=10;i++)for(let d=-1;d<=1;d++){
