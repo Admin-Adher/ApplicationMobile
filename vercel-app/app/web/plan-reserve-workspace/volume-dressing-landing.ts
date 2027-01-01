@@ -46,9 +46,12 @@ export function dressingLanding(sheet:SheetPixels,level:VolumeLevel):VolumeLevel
     const pocket=find(-.38,-.08,2.15,-.07),bridge=find(1.72,-.17,3.3,-.16);
     const stop=find(1.16,-.17,1.16,-.08,.04),corner=find(3.3,-.16,3.29,1.18),returnWall=find(3.25,-.11,4.58,-.1);
     const sideWall=find(3.89,-4.25,3.87,-.1),jambWall=find(4.58,-.1,4.58,0,.05);
+    // At low resolution the outer door track can join both stops into
+    // one vertical line and interrupt the short return over the door.
+    const joined=!returnWall&&!jambWall?find(4.58,-.16,4.58,1.18,.065):undefined;
     if(!middle||!overlap||!top||!bottom||!back||!divider||!lining||!partition||
-      !pocket||!bridge||!stop||!corner||!returnWall||!sideWall||!jambWall||!top.e.widthPct||
-      !near(returnWall.b,jambWall.a.x,jambWall.a.y,.025)||
+      !pocket||!bridge||!stop||!corner||!sideWall||!top.e.widthPct||
+      (!joined&&(!returnWall||!jambWall||!near(returnWall.b,jambWall.a.x,jambWall.a.y,.025)))||
       !near(bridge.b,corner.a.x,corner.a.y,.025))continue;
     const axis=(y:number)=>top.b.x+(y-top.b.y)*(bottom.a.x-top.b.x)/(bottom.a.y-top.b.y);
     if([middle.a,middle.b].some(p=>abs(axis(p.y)-p.x)>.03))continue;
@@ -89,12 +92,44 @@ export function dressingLanding(sheet:SheetPixels,level:VolumeLevel):VolumeLevel
       const mark=(s:number)=>ink(hinge-s*Math.cos(a),depth-.02+s*Math.sin(a));
       return !mark(.76*radius)&&[-.04,0,.04,.08].some(f=>mark(radius+f));
     })<10))continue;
+    let outer: {a:Point;b:Point}|undefined;
+    if(joined){
+      const base=find(3.29,1.18,4.58,1.18,.06),x=joined.a.x;
+      if(!base||!near(base.a,corner.b.x,corner.b.y,.03)||!near(base.b,joined.b.x,joined.b.y,.03)||
+        abs(rail(x)-joined.a.y)>.03||joined.e.widthPct||[0,.07,-.12].some(offset=>samples(t=>{
+          const u=corner.a.x+t*(x-corner.a.x);
+          return ink(u,rail(u)+offset);
+        })<14))continue;
+      // Measure the leaf at the back of the cabinets, then require a
+      // matching quarter circle, a clear swing and a narrow threshold.
+      let leaf=0,score=0;
+      for(let j=-5;j<=5;j++){
+        const n=samples(t=>ink(x+t*.8,j/100));
+        if(n>score){score=n;leaf=j/100;}
+      }
+      if(score<15)continue;
+      let size=0,best=0;
+      for(let j=76;j<=94;j++){
+        const width=j/100;
+        const hits=[0,1,2].map(k=>samples(t=>{
+          const a=(k+t)*Math.PI/6;
+          const mark=(r:number)=>ink(x+r*Math.cos(a),leaf+r*Math.sin(a));
+          return mark(width)&&!mark(width*.7);
+        }));
+        const count=hits[0]+hits[1]+hits[2];
+        if(min(...hits)>=10&&count>best){best=count;size=width;}
+      }
+      if(!size||samples(t=>{const y=leaf+t*size;return ink(x,y)&&!ink(x-.14,y)&&!ink(x+.14,y);})<14)continue;
+      outer={a:point(x,leaf),b:point(x,leaf+size)};
+    }
     const conflicts=(a:Point,b:Point)=>{
       const x=min(a.x,b.x),u=max(a.x,b.x),y=min(a.y,b.y),v=max(a.y,b.y);
       return (x<-.07&&u>-.36&&y<end-.08&&v>depth+.08)||
-        (x<r-.08&&u>l+.08&&y<.02&&v>-.32);
+        (x<r-.08&&u>l+.08&&y<.02&&v>-.32)||
+        (!!joined&&((x<joined.a.x+.12&&u>joined.a.x-.12&&y<.8&&v>.04)||
+          (x<joined.a.x-.05&&u>corner.a.x+.05&&y<0&&v>rail(x)-.06)));
     };
-    if(segments.some(s=>s!==bridge&&s!==bottom&&conflicts(s.a,s.b))||
+    if(segments.some(s=>s!==bridge&&s!==bottom&&s!==joined&&s!==sideWall&&conflicts(s.a,s.b))||
       [doors,level.passages,level.halls,level.jambs,level.openings,level.sliders,level.thresholds,level.rails,
         level.slidingAccess,level.suiteAccess,level.sideAccess,level.posts,level.panelTracks,level.swingPairs]
         .some(g=>g?.some(e=>conflicts(local(e.a),local(e.b))))||
@@ -103,7 +138,7 @@ export function dressingLanding(sheet:SheetPixels,level:VolumeLevel):VolumeLevel
     const side=(y:number)=>point(axis(y),y);
     const door={a:side(depth),b:side(end),widthPct:top.e.widthPct};
     const slide={a:point(l,rail(l)),b:corner.e.a};
-    const joint=point(returnWall.b.x,rail(returnWall.b.x));
+    const x=joined?.a.x??returnWall!.b.x,joint=point(x,rail(x));
     const out=walls.filter(e=>e!==overlap.e&&e!==bridge.e&&e!==stop.e).map(e=>{
       if(e===middle.e)return {...e,a:top.e.b,b:door.a,widthPct:top.e.widthPct};
       if(e===bottom.e)return {...e,a:door.b};
@@ -111,12 +146,14 @@ export function dressingLanding(sheet:SheetPixels,level:VolumeLevel):VolumeLevel
       if(e===divider.e)return {...e,a:side(divider.a.y),b:point(partition.a.x,divider.b.y)};
       if(e===lining.e)return {...e,a:side(lining.a.y)};
       if(e===pocket.e)return {...e,a:side(rail(middle.b.x)),b:slide.a};
-      if(e===returnWall.e)return {...e,a:slide.b,b:joint};
+      if(e===returnWall?.e)return {...e,a:slide.b,b:joint};
       if(e===sideWall.e)return {...e,b:point(sideWall.b.x,rail(sideWall.b.x))};
-      if(e===jambWall.e)return {...e,a:joint};
+      if(e===jambWall?.e)return {...e,a:joint};
+      if(e===joined?.e&&outer)return {...e,a:outer.b};
       return e;
     });
-    return {...level,structuralWalls:out,doors:[...doors,door],slidingAccess:[...level.slidingAccess??[],slide],
+    if(outer)out.push({a:slide.b,b:joint},{a:joint,b:outer.a});
+    return {...level,structuralWalls:out,doors:[...doors,...outer?[outer]:[],door],slidingAccess:[...level.slidingAccess??[],slide],
       thresholds:[...level.thresholds??[],slide]};
   }
   return level;

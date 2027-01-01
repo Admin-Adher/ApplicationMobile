@@ -18,6 +18,24 @@ function suite(){
 }
 const marks:[number,number,string][]=[[28,14,'FL12'],[28,37,'FL12'],[28,71,'FL80']];
 describe('finishes between opposing tracks',()=>{
+  it('keeps the finish when a registered pool outline also carries a floor code',()=>{
+    const l=suite();
+    l.rooms.push({label:'PISCINA C214',kind:'room',x:29,y:81,id:'water',
+      polygon:box(13.1,77.3,44.9,88.1).reverse()});
+    const v=continuousFinish(l,[...marks,[24,82,'FL12']]);
+    expect(v.measuredFloors?.patches.map(p=>p.finish)).toEqual(['living','terrace']);
+    expect(v.terracePools).toBe(l.terracePools);
+    expect(v.rooms).toBe(l.rooms);
+    expect(v.rooms).toHaveLength(4);
+  });
+  it.each(['other','shifted','overlap','duplicate','reviewed'] as const)('does not mask another deck label (%s)',kind=>{
+    const l=suite();
+    l.rooms.push({label:kind==='other'?'COCINA':'PISCINA',kind:'room',x:29,
+      y:kind==='overlap'?76:81,id:'water',polygon:box(13,kind==='shifted'?75:78,45,88)});
+    if(kind==='duplicate')l.rooms.push({...l.rooms[3],id:'copy'});
+    if(kind==='reviewed')l.rooms[3].confirmed=true;
+    expect(continuousFinish(l,marks)).toBe(l);
+  });
   it('unifies the field and starts the outside finish at the track without moving any label or pin',()=>{
     const l=suite(),v=continuousFinish(l,marks);
     expect(v.measuredFloors?.patches.map(p=>p.points)).toEqual([box(10,5,50,66),box(10,66,50,89)]);

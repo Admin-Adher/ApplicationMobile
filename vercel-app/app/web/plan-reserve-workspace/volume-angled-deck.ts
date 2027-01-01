@@ -66,14 +66,27 @@ export function angledDeck(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
       if(footprints.some(q=>q.some(t=>{
         const p=local(t);return p.x>.1&&p.x<span-.1&&p.y>.15&&p.y<end;
       })))continue;
-      if([...(level.decks??[]),...(level.terracePools??[]),...(level.poolShelves??[])]
-        .some(q=>q.some(onDeck)||insideRoom(point(span/2,y+D/2),q)))continue;
+      // Some rasters already resolve the guard, basin and shelf upstream.
+      // Match the pair by all eight corners, preserving its original index.
+      const step=box(x+deep,y,shelf,D);
+      const same=(q:Point[],target:Point[])=>q.length===4&&q.every((p,i)=>{
+        const v=local(p),t=local(target[i]);return hypot(v.x-t.x,v.y-t.y)<.045;
+      });
+      const pools=level.terracePools??[],shelves=level.poolShelves??[];
+      const known=pools.findIndex((q,i)=>same(q,basin)&&same(shelves[i],step));
+      const overlaps=(q:Point[])=>q.some(onDeck)||insideRoom(point(span/2,y+D/2),q);
+      if(level.decks?.some(overlaps)||pools.some((q,i)=>i!==known&&(overlaps(q)||overlaps(shelves[i]))))continue;
       // Permit only the two long coincident bands and a short overlapping
       // trace at a corner. Preserve all parts serving neighbouring rooms.
       const pieces:NonNullable<VolumeLevel['structuralWalls']>=[],bands=new Set<number>();
       const ends=(line:{a:Point;b:Point})=>[local(line.a),local(line.b)].sort((p,q)=>p.x-q.x);
       const crosses=([p,q]:Point[])=>p.x<span-.14&&q.x>.14&&max(p.y,q.y)>.15&&min(p.y,q.y)<end+.92;
-      if([...sliders,...level.doors??[],...level.openings??[],...level.passages??[],...level.rails??[]]
+      const guard=known<0?undefined:level.rails?.find(line=>{
+        const [p,q]=ends(line);
+        return abs(p.x)<.05&&abs(q.x-span)<.05&&abs(p.y-q.y)<.04&&abs(p.y-end-.14)<.06;
+      });
+      const rails=(level.rails??[]).filter(q=>q!==guard);
+      if([...sliders,...level.doors??[],...level.openings??[],...level.passages??[],...rails]
         .some(line=>crosses(ends(line))))continue;
       let blocked=false;
       for(const line of walls){
@@ -90,7 +103,7 @@ export function angledDeck(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
         if(p.x<-.1)pieces.push({a:at(p.x),b:at(0)});
         if(q.x>span+.1)pieces.push({a:at(span),b:at(q.x)});
       }
-      if(blocked||bands.size!==2)continue;
+      if(blocked||bands.size!==(guard?0:2))continue;
       const occupied=[...level.chairs,...level.tables,...level.loungers??[],...level.sideTables??[],
         ...level.coffeeTables??[],...level.lowTables??[],...(level.fittings??[]).map(f=>f.ring)];
       const conflict=(q:Point[])=>{
@@ -105,8 +118,8 @@ export function angledDeck(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
       if(conflict(basin))continue;
       const result:VolumeLevel={...level,structuralWalls:pieces,
         decks:[...level.decks??[],[point(0,0),point(0,end),point(span,end),point(span,0)]],
-        terracePools:[...level.terracePools??[],basin],
-        poolShelves:[...level.poolShelves??[],box(x+deep,y,shelf,D)]};
+        ...(guard?{rails}:{}),
+        ...(known<0?{terracePools:[...pools,basin],poolShelves:[...shelves,step]}:{})};
       // The inlet symbol is a separate, sometimes partly obscured mark.
       if(stroke(x,y-.66,.60,0)>32&&stroke(x,y-.66,0,.66)>26&&stroke(x+.60,y-.66,0,.66)>20&&
         !level.poolFittings?.some(q=>q.some(onDeck)))

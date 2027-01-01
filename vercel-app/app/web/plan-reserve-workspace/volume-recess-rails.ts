@@ -157,7 +157,10 @@ function slattedRecess(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
     const step=(x:number,y:number)=>row(x+.08*pitch,x+.34*pitch,y)-row(x-.34*pitch,x-.08*pitch,y);
     if([1,2,3].some(i=>step(i*pitch,2-i)<45))continue;
     const mate=mates[0];
-    const paired=mate.panels===4&&Math.abs(split-left-2*pitch)<.32*pitch&&step(split-pitch,-1)<-45;
+    // The wide track's centre can fall on either edge of a raster row.
+    // Follow the opposite overlap across that row, still at the same pitch.
+    const paired=mate.panels===4&&Math.abs(split-left-2*pitch)<.32*pitch&&
+      [-1,-.5,0].some(y=>step(split-pitch,y)<-45);
     const rails=[...level.rails??[],edge.q,{a:p(split,front),b:p(0,front)}];
     const result={...level,rails,structuralWalls:walls.filter(q=>!remove.has(q)),
       sliders:paired?sliders.map(q=>q===mate?{...q,panels:2}:q):sliders};
