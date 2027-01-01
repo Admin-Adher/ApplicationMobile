@@ -1,3 +1,6 @@
+import {bridgeRails} from './volume-bridge-rails';
+import {flightView} from './volume-flight-view';
+import {landingGuard} from './volume-landing-guard';
 import {loungeRenderer,paintRug} from './volume-lounge-mesh';
 import {worktopRenderer} from './volume-worktop-mesh';
 import {bedRenderer} from './volume-bed-linen';
@@ -167,7 +170,8 @@ export function dressingSpan(a:Point,b:Point,first:Point[],last:Point[],sine:num
 // Resolve junctions per pixel instead of painting walls by centre depth.
 export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,rise:number,
   tilt:number,blue:boolean,detail:boolean,nominalRise=rise,datum?:{origin:Point;axis:Point},profile?:FloorElevation) {
-  const depth=new Float32Array(width*height);
+  const depth=new Float32Array(width*height),railPixels:number[]=[];
+  let captureRail=false;
   const sine=Math.sin(tilt);
   const white:RGB=blue?[225,233,255]:[246,242,237];
   const crown:RGB=blue?[237,245,255]:[255,254,251];
@@ -208,6 +212,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
         const k=y*width+x,z=z0+(x+.5-x0)*dz;
         if(depth[k]>z+.0001)continue;
         depth[k]=z;
+        if(captureRail)railPixels.push(k);
         const h=z/rise;
         let light=top?shade:shade*(.89+.14*h-.106/(1+h*16));
         if(pattern){
@@ -698,7 +703,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     if((b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x)<0)ring.reverse();
     prism(ring,Math.max(0,height-.055),height,blue?[126,149,183]:[176,156,132],blue?[207,224,246]:[237,228,214]);
   }
-  function stair(points:Point[],steps:number,ascent:1|-1,factor=1,base=0,full=factor) {
+  function stair(points:Point[],steps:number,ascent:1|-1,factor=1,base=0,full=factor,folded=false) {
     if(points.length!==4 || !Number.isInteger(steps)||steps<2||steps>48 ||
        (ascent!==1 && ascent!==-1))return;
     const [a,b,c,d]=points;
@@ -725,7 +730,8 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     // All interpolations stay in the local frame even after a camera orbit.
     const metal:RGB=blue?[49,78,125]:[78,75,69];
     const glint:RGB=blue?[141,167,197]:[189,169,137];
-    const railHeight=Math.min(.32*unit,.36*full), gauge=Math.min(width*.043,depth*.17);
+    captureRail=true;
+    const railHeight=folded?.30*Math.min(1,full):Math.min(.32*unit,.36*full), gauge=Math.min(width*.043,depth*.17);
     for(const side of [.052,.948]){
       const start=at(a,b,side),end=at(d,c,side);
       const support=(i:number)=>{
@@ -745,6 +751,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       face([shift(low,-.65),shift(high,-.65),shift(high,.65),shift(low,.65)],metal,1,true);
       face([shift(low,-.53),shift(high,-.53),shift(high,-.16),shift(low,-.16)],glint,1,true);
     }
+    captureRail=false;
   }
   // Short-range contact shadow where a near return meets a wall. Suppress
   // sampling on the bright top cut and at distant, unrelated occluders.
@@ -779,7 +786,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     return furniture(kind,q);
   };
-  return {platform,strip,bedside,serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
+  return {depth,railPixels,platform,strip,bedside,serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -812,7 +819,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     if(!run?.ascent||!polygon)return;
     const delta=run.arrival ? f.rise*f.stairFactor : 0;
     const exterior=run.exterior;
-    const complete=[...polygon,...exterior?.tail??[],...exterior?.entry??[],...cutaway?[]:exterior?.bridge??[]];
+    const complete=[...polygon,...run.fold?.lower??[],...run.landing??[],...exterior?.tail??[],...exterior?.entry??[],...cutaway?[]:exterior?.bridge??[]];
     const xs=complete.map(p=>p.x),ys=complete.map(p=>p.y);
     const x0=Math.max(0,Math.floor((padX+Math.min(...xs)-2)*scale));
     const y0=Math.max(0,Math.floor((padY+Math.min(...ys)+delta-f.rise*(f.stairFactor+.4)-2)*scale));
@@ -827,7 +834,13 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       (f.nominalRise??f.rise)*scale);
     const screen=(p:Point)=>({x:(padX+p.x)*scale-x0,y:(padY+p.y+delta)*scale-y0});
     const upper=polygon.map(screen),factor=f.stairFactor;
-    if(exterior?.tail&&exterior.lowerSteps){
+    if(run.fold&&run.landing){
+      const {lower,steps}=run.fold,join=factor*steps/run.steps;
+      mesh.stair(lower.map(screen),steps,-1,join,0,factor,true);
+      mesh.platform(run.landing.map(screen),join);
+      landingGuard(run.landing.map(screen),Math.sin(f.tilt),join,factor,blue,mesh.strip);
+      mesh.stair(upper,run.steps-steps,-1,factor-join,join,factor,true);
+    }else if(exterior?.tail&&exterior.lowerSteps){
       // Divide the same rise at the measured landing. Both sections share
       // the same step height, even when the flight changes its bearing.
       const lower=exterior.tail.map(screen),n=exterior.lowerSteps;
@@ -843,7 +856,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     mesh.finish();
     part.putImageData(pixels,0,0);
     ctx.save();
-    if(!cutaway&&!exterior){
+    if(!cutaway&&!exterior&&!run.fold){
       const opening=rings([polygon]);
       ctx.fillStyle=blue?'#465f82':'#60584e';ctx.fill(opening);
       ctx.clip(opening);
@@ -876,12 +889,14 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     }
     ctx.restore();
   }
+  let railCarry:number[]=[];
   for(const f of scene){
+    const incoming=railCarry;railCarry=[];
     const paths=f.footprints.length?f.footprints:f.rooms.map(r=>r.points);
     if(!paths.length)continue;
     const slab=rings(paths);
     const blue=scene.length>1&&f.active;
-    const {edge,rise}=f;
+    const {edge,visible}=flightView(scene,f,assembled),rise=f.rise;
     const vanities=[...vanityTops(f),...f.insetCounters,...f.serviceCounters];
     const bedsides=bedsideUnits(f.nightstands??[],f.bedsideShelves);
     const gauge=wallGauge(f.nominalRise??rise,f.tilt);
@@ -894,7 +909,10 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     }
     ctx.save();
     ctx.lineJoin='round';
-    const through=assembled?f.stairs.filter((_,i)=>f.stairRuns[i]?.paired):[];
+    const through=assembled?f.stairs.flatMap((q,i)=>{
+      const r=f.stairRuns[i];
+      return !r?.paired?[]:r.fold&&r.landing?[q,r.fold.lower,r.landing]:[q];
+    }):[];
     ctx.save();
     if(through.length){
       // Reveal the existing lower flight through its registered opening.
@@ -1061,10 +1079,11 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     for(const [i,stair] of f.stairs.entries()){
       const run=f.stairRuns[i];
       if(run?.ascent){
+        if(!visible[i])continue;
         if(run.exterior||(run.arrival && !(assembled&&run.paired)))flightLayer(ctx,f,i,blue,false);
         continue;
       }
-      const shape=rings([stair]);
+      const shape=rings(run?.landing?[stair,run.landing]:[stair]);
       ctx.fillStyle=blue?'#c2d2ef':'#d9c9b4';ctx.fill(shape);
       ctx.strokeStyle=blue?'#637da5':'#857057';ctx.lineWidth=.85;ctx.stroke(shape);
       const [a,b,c,d]=stair;
@@ -1115,7 +1134,17 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const {a,b} of f.thresholds)mesh.strip(screen(a),screen(b),gauge*scale,0,.022,[207,206,205],[222,221,219]);
       for(const [i,stair] of f.stairs.entries()){
         const run=f.stairRuns[i];
-        if(run?.ascent&&!run.arrival&&!run.exterior)mesh.stair(stair.map(screen),run.steps,run.ascent,f.stairFactor);
+        if(!run?.ascent||!visible[i]||run.arrival||run.exterior)continue;
+        // A projecting flight must share the wall depth buffer. Painting
+        // these surfaces in separate layers hides treads at shallow angles.
+        const factor=f.stairFactor;
+        if(run.fold&&run.landing){
+          const {lower,steps}=run.fold,join=factor*steps/run.steps;
+          mesh.stair(lower.map(screen),steps,-1,join,0,factor,true);
+          mesh.platform(run.landing.map(screen),join);
+          landingGuard(run.landing.map(screen),Math.sin(f.tilt),join,factor,blue,mesh.strip);
+          mesh.stair(stair.map(screen),run.steps-steps,-1,factor-join,join,factor,true);
+        }else mesh.stair(stair.map(screen),run.steps,run.ascent,factor);
       }
       for(const q of f.wardrobes??[])mesh.wardrobe(q.map(screen));
       // Cabinet detectors store the back first. The mesh models the
@@ -1206,6 +1235,10 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
       if(!cutaway)for(const {a,b} of [...f.doors,...f.passages])mesh.doorway(screen(a),screen(b),gauge*scale);
       mesh.finish();
+      if(assembled&&scene.length>1&&(incoming.length||mesh.railPixels.length)){
+        railCarry=bridgeRails(incoming,mesh,pixels.data,light.width,x0,y0,
+          rise*scale*f.stairFactor,thickness*scale,(x,y)=>ctx.isPointInPath(slab,x,y,'evenodd'));
+      }
       part.putImageData(pixels,0,0);
       ctx.save();
       ctx.resetTransform();

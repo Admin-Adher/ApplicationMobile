@@ -158,7 +158,9 @@ export function detailRegistration(lower:SheetGeometry,upper:SheetGeometry):Volu
   if(!rooms.length||[b.structuralWalls,b.openings,b.doors,b.passages].some(v=>
     v?.some(w=>right(w.a)!==right(w.b))))return;
   const lines=<T extends {a:Point;b:Point}>(v?:T[])=>v?.filter(w=>right(w.a)&&right(w.b));
-  const fields=new Set(['footprints','structuralWalls','rooms','doors','passages','openings','pins','heightWarnings']);
+  if(b.stairRuns?.length&&(b.stairRuns.length!==1||!b.stairRuns[0].arrival||!b.stairRuns[0].fold||
+    b.stairs?.length!==1||!b.stairRuns[0].landing?.every(right)||!b.stairRuns[0].fold.lower.every(right)))return;
+  const fields=new Set(['footprints','structuralWalls','rooms','doors','passages','openings','pins','heightWarnings','stairRuns']);
   for(const [key,items] of Object.entries(b)){
     if(!Array.isArray(items)||!items.length||fields.has(key))continue;
     if(items.some(item=>{
