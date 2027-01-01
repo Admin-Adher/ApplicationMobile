@@ -80,3 +80,52 @@ describe('twin rooms with a marked sliding facade',()=>{
     expect(twinBays({...sheet,width:400},level)).toBe(level);
   });
 });
+
+describe('Wide bed and adjacent fitted bank',()=>{
+  function scene(turn=false,arc=false){
+    const n=480,pixels=new Uint32Array(n*n).fill(0xffffffff);
+    const pt=(x:number,y:number)=>({x:50+100*(turn?-y:x)/n,y:50+100*(turn?x:y)/n});
+    const line=(x:number,y:number,r:number,s:number)=>({a:pt(x,y),b:pt(r,s)});
+    const box=(x:number,y:number,r:number,s:number)=>[pt(x,y),pt(x,s),pt(r,s),pt(r,y)];
+    for(let i=0;i<n;i++)for(let j=0;j<n;j++){
+      const a=i+.5-n/2,b=j+.5-n/2,x=turn?b:a,y=turn?-a:b;
+      const symbol=[[4,-30],[4,32],[83,32]].some(([u,v])=>{
+        const d=Math.hypot(x-u,y-v);return d<1.6||d>2&&d<3.6;
+      });
+      const leaf=x>31&&x<52&&Math.abs(y+176)<1;
+      const jamb=Math.abs(x-51)<1.6&&(y< -196||y> -176);
+      const swing=arc&&x<51&&y< -176&&Math.abs(Math.hypot(x-51,y+176)-20)<1;
+      if(swing||leaf||jamb||symbol||x>=0&&x<=90&&Math.abs(y-64)<2||Math.abs(x-75)<2&&y>=-124&&y<=-47||
+        Math.abs(x-89)<2&&y>20&&y<60||x>=-5&&x<=51&&Math.abs(y+43)<2)pixels[j*n+i]=0xff111111;
+    }
+    const level={id:'synthetic',width:n,height:n,label:'Composite',footprints:[box(-60,-225,160,119)],
+      beds:[box(0,21,43,-21)],nightstands:[box(0,-37,10,-23),box(0,25,10,39)],consoles:[box(89,25,78,-35)],
+      wardrobes:[0,1,2].map(i=>box(75,-124+i*26,87,-98+i*26)),doors:[line(54,-152,75,-152)],
+      passages:[line(53,-119,73,-119)],structuralWalls:[line(-5,64,96,64),line(-8,-43,51,-43),line(89,-33,89,25),line(51,-208,51,-118)]} as VolumeLevel;
+    return {level,sheet:{width:n,height:n,pixels}};
+  }
+  for(const rotated of [false,true])it('uses the printed rail and lamps, preserving existing door geometry '+rotated,()=>{
+    const {sheet,level}=scene(rotated),out=twinBays(sheet,level);
+    expect(out.bedsideLights).toHaveLength(2);
+    expect(out.deskLights).toHaveLength(1);
+    expect(out.sliders).toHaveLength(1);
+    expect(out.doors).toEqual(level.doors);
+    expect(out.wardrobes).toHaveLength(3);
+    expect(twinBays(sheet,out)).toBe(out);
+  });
+  it('requires a quarter arc to split a landing wall and does not duplicate that leaf',()=>{
+    const {sheet,level}=scene(false,true);
+    const out=twinBays(sheet,level);
+    expect(out.doors).toHaveLength(2);
+    expect(out.structuralWalls).not.toContain(level.structuralWalls![3]);
+    const conflict={...level,doors:out.doors};
+    expect(twinBays(sheet,conflict).doors).toHaveLength(2);
+  });
+  it('keeps an existing opening or an unconfirmed room unchanged',()=>{
+    const {level,sheet}=scene();
+    const conflict={...level,openings:level.structuralWalls!.slice(0,1)};
+    expect(twinBays(sheet,conflict)).toBe(conflict);
+    sheet.pixels.fill(0xffffffff);
+    expect(twinBays(sheet,level)).toBe(level);
+  });
+});
