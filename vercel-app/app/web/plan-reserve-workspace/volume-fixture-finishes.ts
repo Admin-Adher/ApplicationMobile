@@ -1,7 +1,7 @@
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import type {VolumeLevel} from './volume-geometry';
 import type {Finish} from './volume-room-finish';
-export type FixtureFinish={finish:Finish;points:Point[];printed?:true;localGrid?:true};
+export type FixtureFinish={finish:Finish;points:Point[];printed?:true;localGrid?:true;gridId?:number};
 // Material regions only. Close verified access spans on a temporary grid,
 // then look for enclosed components containing corroborating furniture.
 export function fixtureFinishes(level:VolumeLevel):FixtureFinish[]{
@@ -23,18 +23,20 @@ export function fixtureFinishes(level:VolumeLevel):FixtureFinish[]{
     const cross=(b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x);
     out.push({finish,points:cross<0?q.slice().reverse():q});
   }
-  const traced=level.measuredFloors;
-  if(traced&&traced.outline.length>=3&&traced.outline.length<=64&&traced.patches.length<=120&&
-    traced.patches.every(q=>q.points.length===4&&q.points.every(p=>p.x>0&&p.x<100&&p.y>0&&p.y<100))){
-    // Omit coarse grid cells only in the independently traced footprint.
-    for(let i=out.length-1;i>=0;i--){
-      const [a,,b]=out[i].points,x=(a.x+b.x)/2,y=(a.y+b.y)/2;
-      if(traced.outline.reduce((v,p,j)=>{
-        const q=traced.outline[(j+1)%traced.outline.length];
-        return v!==((p.y>y)!==(q.y>y)&&x<p.x+(q.x-p.x)*(y-p.y)/(q.y-p.y));
-      },false))out.splice(i,1);
+  const areas=[level.measuredFloors,...(level.wingFloors?.slice(0,12)??[])];
+  for(const [gridId,traced] of areas.entries()){
+    if(traced&&traced.outline.length>=3&&traced.outline.length<=64&&traced.patches.length<=120&&
+      traced.patches.every(q=>q.points.length===4&&q.points.every(p=>p.x>0&&p.x<100&&p.y>0&&p.y<100))){
+      // Omit coarse grid cells only in the independently traced footprint.
+      for(let i=out.length-1;i>=0;i--){
+        const [a,,b]=out[i].points,x=(a.x+b.x)/2,y=(a.y+b.y)/2;
+        if(traced.outline.reduce((v,p,j)=>{
+          const q=traced.outline[(j+1)%traced.outline.length];
+          return v!==((p.y>y)!==(q.y>y)&&x<p.x+(q.x-p.x)*(y-p.y)/(q.y-p.y));
+        },false))out.splice(i,1);
+      }
+      out.push(...(gridId?traced.patches.map(q=>({...q,gridId})):traced.patches));
     }
-    out.push(...traced.patches);
   }
   return out.length<=2400?out:[];
 }

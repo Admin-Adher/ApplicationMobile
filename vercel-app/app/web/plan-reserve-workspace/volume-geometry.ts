@@ -67,6 +67,7 @@ export type VolumeLevel = VerticalMeasures & {
   swingPairs?:WallTrace[];
   bathSurrounds?:Point[][];
   caseworkLinings?:Point[][];
+  wingFloors?:{outline:Point[];patches:FixtureFinish[]}[];
   measuredFloors?:{outline:Point[];patches:FixtureFinish[]};
   bedroomInsets?:Point[][];
   kitchenInsets?:Point[][];
@@ -112,7 +113,7 @@ export type VolumeLevel = VerticalMeasures & {
   coffeeTables?: Point[][];
   loungers?: Point[][];
   tables?: Point[][];
-  openings?: {a:Point;b:Point;glassPct?:number;casement?:boolean;deepReveal?:boolean}[]; // detected on this drawing only
+  openings?: {a:Point;b:Point;glassPct?:number;pairedProfile?:boolean;casement?:boolean;deepReveal?:boolean}[]; // detected on this drawing only
   texture?: string; // prevalidated inline JPEG of this sheet, clipped to observed rings
   pins: PlanPin[];
   metersPerWidth?: number;
@@ -179,7 +180,7 @@ type Floor = {
   coffeeTables:Point[][];
   loungers:Point[][];
   tables:Point[][];
-  openings:{a:Point;b:Point;glassDepth?:number;casement?:boolean;deepReveal?:boolean}[];
+  openings:{a:Point;b:Point;glassDepth?:number;pairedProfile?:boolean;casement?:boolean;deepReveal?:boolean}[];
   surface?: { source: string; origin: Point; right: Point; bottom: Point };
   markers: Marker[]; partial: boolean;
 };
@@ -580,7 +581,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   const cover=c && c.inner.length===4 && c.outer.length===4 && [...c.inner,...c.outer].every(onSheet)
     ? {outer:c.outer.map(world),inner:c.inner.map(world)} : undefined;
   const openings=structural && footprints.length ? (level.openings ?? []).slice(0,100)
-    .filter(w=>w && onSheet(w.a) && onSheet(w.b) && !same(w.a,w.b)).map(w=>({a:world(w.a),b:world(w.b),...(w.glassPct&&w.glassPct>0&&w.glassPct<1?{glassDepth:w.glassPct*span/100}:{}),...(w.casement?{casement:true,deepReveal:!!w.deepReveal}:{})})) : [];
+    .filter(w=>w && onSheet(w.a) && onSheet(w.b) && !same(w.a,w.b)).map(w=>({a:world(w.a),b:world(w.b),...(w.pairedProfile?{pairedProfile:true}:{}),...(w.glassPct&&w.glassPct>0&&w.glassPct<1?{glassDepth:w.glassPct*span/100}:{}),...(w.casement?{casement:true,deepReveal:!!w.deepReveal}:{})})) : [];
   const jpeg=level.texture;
   // Never send an asset request from the renderer, even for an invalid
   // caller. The image is the full sheet, not a crop of the building.
@@ -856,7 +857,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const walkways=floor.walkways?.map(r=>r.map(project));
     const decks=floor.decks.map(r=>r.map(project));
     const loungers=floor.loungers.map(r=>r.map(project)),tables=floor.tables.map(r=>r.map(project));
-    const openings=floor.openings.map(w=>({a:project(w.a),b:project(w.b),...(w.glassDepth?{glassDepth:w.glassDepth*scale}:{}),...(w.casement?{casement:true,deepReveal:!!w.deepReveal}:{})}));
+    const openings=floor.openings.map(w=>({a:project(w.a),b:project(w.b),...(w.pairedProfile?{pairedProfile:true}:{}),...(w.glassDepth?{glassDepth:w.glassDepth*scale}:{}),...(w.casement?{casement:true,deepReveal:!!w.deepReveal}:{})}));
     const edge=boxOf([...rooms.flatMap(r=>r.points),...footprints.flat(),...(roofPatches?.flat()??[]),...(cover?.outer??[]),...walls.flatMap(wall=>[wall.a,wall.b])]);
     // Image coordinates are 0..100 along each axis. Project three basis
     // points with the same registration, rotation and zoom as the walls.
