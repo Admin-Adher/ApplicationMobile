@@ -1,3 +1,4 @@
+import {partitionMemory} from "./volume-partition-memory";
 import {stairEvidence} from './volume-stair-evidence';
 import {linkReturns} from './volume-link-returns';
 import {turnFlight} from './volume-turn-flight';
@@ -428,7 +429,8 @@ export async function sheetGeometry(
       const left=landingEdge(pixels,edged,analysis.lines);
       const landings=outsideLanding(pixels,left,analysis.lines);
       const sides=wingReturns(pixels,slabDimensions(pixels,landings));
-      return stairEvidence(pixels,turnFlight(pixels,terraceFronts(pixels,sides),analysis.lines),analysis.lines);
+      const detailed=stairEvidence(pixels,turnFlight(pixels,terraceFronts(pixels,sides),analysis.lines),analysis.lines);
+      return checks.includes('furniture')?detailed:partitionMemory(pixels,detailed);
     };
     level={...finish(result.level,watch),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first

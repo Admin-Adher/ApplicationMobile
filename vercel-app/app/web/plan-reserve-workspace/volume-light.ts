@@ -786,7 +786,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     return furniture(kind,q);
   };
-  return {depth,railPixels,platform,strip,bedside,serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
+  return {depth,railPixels,voidFloor:(q:Point[])=>panel(q,0,.001,[132,136,135],[163,169,168]),platform,strip,bedside,serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -1147,6 +1147,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         }else mesh.stair(stair.map(screen),run.steps,run.ascent,factor);
       }
       for(const q of f.wardrobes??[])mesh.wardrobe(q.map(screen));
+      for(const q of f.serviceVoids??[])mesh.voidFloor(q.map(screen));
       // Cabinet detectors store the back first. The mesh models the
       // front first, including its pull and the toe recess underneath.
       const tables=f.tables.map(q=>q.map(screen));
