@@ -46,6 +46,15 @@ describe('terrace end rim',()=>{
     expect(fixed.doors).toBe(level.doors);
     expect(poolRim(sheet,fixed)).toBe(fixed);
   });
+  it('can recover a diagonal closing stroke instead of a resolved jamb',()=>{
+    const {sheet,level,line}=fixture(.22);
+    level.structuralWalls=[line(329,185,329,378),line(321,334,323,331),line(-3,443,-3,491),line(5,415,7,415)];
+    sheet.pixels.fill(0xff000000);
+    const fixed=poolRim(sheet,level);
+    expect(fixed.footprints![0]).toHaveLength(11);
+    expect(fixed.structuralWalls).not.toContain(level.structuralWalls[1]);
+    expect(fixed.sliders).toBe(level.sliders);
+  });
   it.each(['ink','step','track','passage','return','pool'])('honours conflicting %s',k=>{
     const {sheet,level,p,line}=fixture(.22);
     if(k==='step')level.footprints![0][4]=p(302,150);

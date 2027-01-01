@@ -353,7 +353,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   // discard exact, independently identified internal marks for viewing.
   if(level.slabRepairs?.length&&level.slabRepairs.length<=16&&level.footprints?.length&&level.envelope?.kind==='garden'){
     const [outer,...holes]=level.footprints;
-    const keep=holes.filter(r=>r.length>8||!r.every(t=>insideRoom(t,outer))||
+    const keep=holes.filter(r=>r.length>24||!r.every(t=>insideRoom(t,outer))||
       !level.slabRepairs!.some(q=>q.length===r.length&&r.every((p,i)=>p.x===q[i].x&&p.y===q[i].y)));
     level={...level,footprints:[outer,...keep]};
   }

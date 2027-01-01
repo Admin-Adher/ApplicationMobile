@@ -22,7 +22,7 @@ export function courtPockets(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
   const near=(t:Point,u:number,v:number)=>hypot(x(t)-u,y(t)-v)<1.6;
   const edge=(u:number,v:number,r:number,b:number)=>(t:{a:Point;b:Point})=>near(t.a,u,v)&&near(t.b,r,b);
   if(!near(outer[2],1000,525)||!near(outer[4],987.5,489.5)||!near(outer[5],887.5,489.5)||
-     !lines.some(edge(0,1,996,1))||!lines.some(edge(478,66,532,66))||
+     !lines.some(t=>edge(0,1,996,1)(t)||edge(0,3,996,3)(t))||!lines.some(edge(478,66,532,66))||
      !lines.some(edge(364,65,364,118))||!lines.some(edge(493,377,493,402))||
      !lines.some(edge(886,416,886,525))||!lines.some(edge(899,410,899,489)))return level;
   const ink=(l:number,t:number,r:number,b:number)=>{
@@ -37,12 +37,15 @@ export function courtPockets(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
   };
   const repairs:Point[][]=[];
   const match=(l:number,t:number,r:number,b:number)=>{
-    const matches=footprints.filter(q=>q.length>=4&&q.length<=8&&
+    const matches=footprints.filter(q=>q.length>=4&&q.length<=10&&
       abs(min(...q.map(x))-l)<1.2&&abs(max(...q.map(x))-r)<1.2&&
       abs(min(...q.map(y))-t)<1.2&&abs(max(...q.map(y))-b)<1.2);
     return matches.length===1?matches[0]:undefined;
   };
-  const basin=match(480.5,48.5,488.5,64.5),aisle=match(343.5,73.5,359.5,86.5);
+  const basin=match(480.5,48.5,488.5,64.5),aisle=match(343.5,73.5,359.5,86.5)??
+    footprints.find(q=>q.length===10&&near(q[0],345.5,73.5)&&near(q[3],343.5,86.5)&&
+      near(q[5],355.5,114.5)&&near(q[6],363.5,114.5)&&near(q[9],359.5,73.5)&&
+      q.every(t=>x(t)>342&&x(t)<365&&y(t)>72&&y(t)<116));
   const shaft=match(478.5,378.5,489.5,395.5),fold=match(887.5,434.5,894.5,450.5);
   if(!basin||!aisle||!shaft||!fold)return level;
   // A dimension terminates in clear floor. In contrast the offset
@@ -59,8 +62,16 @@ export function courtPockets(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
   if([level.sliders,level.doors,level.passages,level.openings,level.slidingAccess].some(g=>g?.some(t=>blocked([t.a,t.b])))||
     [level.beds,level.wardrobes,level.bayCabinets,level.consoles,level.fittings?.map(t=>t.ring)].some(g=>g?.some(blocked)))return level;
   repairs.push(basin,aisle,shaft,fold);
+  // An unlinked extract can also enclose the vestibule itself between
+  // dimension ticks. Require the printed label, both jambs and open floor.
+  const vestibule=footprints.find(q=>q.length===24&&near(q[0],365.5,380.5)&&near(q[4],362.5,457.5)&&
+    near(q[14],402.5,472.5)&&near(q[21],392.5,385.5)&&q.every(t=>x(t)>361&&x(t)<405&&y(t)>378&&y(t)<474));
+  if(vestibule&&lines.some(edge(408,376,408,425))&&lines.some(edge(405,424,405,524))&&
+     level.rooms.some(r=>/^vest[ií]bulo\b/i.test(r.label)&&near(r,351.3,471.6))&&
+     ink(377,392,377,452)<60&&ink(366,425,399,425)<65)repairs.push(vestibule);
   const walls=lines.map(t=>{
-    if(edge(493,-7,493,66)(t))return {...t,a:p(493,1)};
+    if(y(t.a)<0&&y(t.a)>-9&&x(t.a)>240&&x(t.a)<540&&abs(x(t.a)-x(t.b))<.2&&
+       y(t.b)>28&&y(t.b)<95)return {...t,a:p(x(t.a),1)};
     if(edge(969,405,1001,405)(t)||edge(963,326,1001,326)(t))return {...t,b:p(996,y(t.b))};
     return t;
   });

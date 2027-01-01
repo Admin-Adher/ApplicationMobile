@@ -22,9 +22,14 @@ export function poolRim(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
     };
     const near=(t:Point,x:number,y:number,eps=1.6)=>{const [u,v]=rel(t);return hypot(u-x,v-y)<eps;};
     const edge=(x:number,y:number,r:number,b:number)=>(t:{a:Point;b:Point})=>near(t.a,x,y)&&near(t.b,r,b);
-    const side=walls.find(edge(329,213,329,378)),end=walls.find(edge(322,325,322,338));
+    const finished=walls.find(edge(329,213,329,378));
+    const side=finished??walls.find(edge(329,185,329,378));
+    const end=finished?walls.find(edge(322,325,322,338)):walls.find(edge(321,334,323,331));
     const rail=rails.find(edge(173,474,321,474)),landing=rails.find(edge(-69,146,-69,215));
-    const lower=walls.find(edge(0,416,0,491)),jamb=walls.find(edge(7,416,7,473));
+    // Depending on antialiasing, a corner may be returned as a short
+    // diagonal at the track instead of two already resolved jambs.
+    const lower=finished?walls.find(edge(0,416,0,491)):walls.find(edge(-3,443,-3,491));
+    const jamb=finished?walls.find(edge(7,416,7,473)):walls.find(edge(5,415,7,415));
     if(!side||!end||!rail||!landing||!lower||!jamb||
       !sliders.some(t=>t.panels===4&&edge(173,335,321,334)(t))||
       !terracePools.some(t=>t.length===4&&near(t[0],314,412)&&near(t[2],180,465)))continue;
@@ -63,7 +68,9 @@ export function poolRim(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
     const outline=[[-3.2,-.7],[332,-.7],[332,489.8],[-3.2,489.8],[-3.2,279.6],
       [-69.6,279.6],[-69.6,146],[-42,146],[-35.2,162.9],[-6.55,156.8],[-3.2,142]].map(([x,y])=>point(x,y));
     if(outline.some(t=>!(t.x>0&&t.x<100&&t.y>0&&t.y<100)))continue;
-    const out=walls.filter(t=>t!==side&&t!==lower&&t!==jamb);
+    if(!finished&&(ink(321,325,321,330)<75||ink(329.6,186,329.6,202)<90||
+      ink(326,215,326,366)<90))continue;
+    const out=walls.filter(t=>t!==side&&t!==lower&&(finished?t!==jamb:t!==end));
     const voids=[...level.serviceVoids??[]];
     const box=(x:number,y:number,r:number,b:number)=>[point(x,y),point(r,y),point(r,b),point(x,b)];
     const wall=(x:number,y:number,r:number,b:number)=>{
@@ -72,12 +79,17 @@ export function poolRim(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
     };
     // Two thin returns, a solid pier at the table, then a hollow cheek
     // all the way to the end cap. The pool fitting remains independent.
+    if(!finished){
+      wall(329.6,185,332,203.4);wall(321.6,203.4,332,213.2);
+      wall(320.8,325,323.15,330.5);
+    }
     wall(326,213.2,332,367.6);wall(320.8,337.7,323.15,367.6);
     wall(320.8,367.6,332,377.5);wall(320.8,377.5,323.15,487.4);
     wall(329.6,377.5,332,487.4);wall(320.8,487.4,332,489.8);
     voids.push(box(323.15,337.7,326,367.6),box(323.15,377.5,329.6,487.4));
     wall(-3.2,416,-.5,487.4);wall(5.7,416,8.1,473);wall(5.7,475,8.1,487.4);
     wall(-3.2,487.4,8.1,489.8);voids.push(box(-.5,475,5.7,487.4));
+    if(!finished)wall(-.5,473,8.1,475);
     const left=out.findIndex(edge(1,474,8,474));
     if(left>=0)out[left]={...out[left],a:point(-.5,474)};
     // A single low nosing outside the guard must not turn into a

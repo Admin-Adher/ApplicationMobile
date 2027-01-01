@@ -42,6 +42,12 @@ describe('garden plan wall recesses',()=>{
     expect(courtPockets(sheet,fixed)).toBe(fixed);
     expect(project({...fixed,slabRepairs:[level.footprints![0]]}).footprints).toHaveLength(6);
   });
+  it('recovers a dimension joined to the edge of a passage on re-extraction',()=>{
+    const {level,sheet,p}=fixture(.9);
+    level.footprints![2]=[[345,73],[344,74],[344,77],[344,86],[355,86],[355,114],
+      [363,114],[363,91],[359,91],[359,73]].map(([x,y])=>p(x,y));
+    expect(courtPockets(sheet,level).slabRepairs).toContain(level.footprints![2]);
+  });
   it.each(['stairs','access','furniture','uncertain','no print','scope'])('rejects %s',reason=>{
     const {sheet,level,box,line}=fixture(1);
     if(reason==='stairs')level.stairs!.push(box(457,212,496,263));
