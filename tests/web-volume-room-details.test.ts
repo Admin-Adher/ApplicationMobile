@@ -90,3 +90,29 @@ describe('Evidence at both sides of a sleeping bay',()=>{
     }
   });
 });
+
+describe('Closed return and separate stands',()=>{
+  for(const turn of [false,true])it('retains the continuous jamb and closes the hatched inset '+turn,()=>{
+    const {level,sheet,point}=example(turn);
+    for(let i=84;i<=95;i++)for(const j of [-151,-150,-149,-126,-125]){
+      const p=point(i+.5,j+.5);
+      sheet.pixels[Math.floor(p.y*4)*400+Math.floor(p.x*4)]=0xff181818;
+    }
+    const out=roomDetails(sheet,level);
+    expect(out.liningInserts).toHaveLength(1);
+    expect(out.bayCabinets).toBeUndefined();
+    expect(out.wardrobes).toEqual(level.wardrobes!.slice(0,3));
+    expect(out.structuralWalls).toContain(level.structuralWalls![5]);
+    expect(roomDetails(sheet,out)).toBe(out);
+  });
+  it('requires a separate printed edge at the short stand and preserves the long stand',()=>{
+    const {level,sheet,point}=example();
+    const base={...level,bedsideLights:[level.nightstands![0]]};
+    expect(roomDetails(sheet,base).nightstands).toBe(base.nightstands);
+    for(let i=200;i<210;i++)for(const j of [160,161])sheet.pixels[j*400+i]=0xffadadad;
+    const out=roomDetails(sheet,base);
+    expect(out.nightstands![0][0].y).toBeLessThan(point(0,-37).y);
+    expect(out.nightstands![1]).toBe(base.nightstands![1]);
+    expect(out.bedsideLights).toBe(base.bedsideLights);
+  });
+});

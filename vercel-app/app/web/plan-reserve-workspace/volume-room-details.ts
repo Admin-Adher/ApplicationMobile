@@ -77,6 +77,27 @@ export function roomDetails(sheet:SheetPixels,input:Model):VolumeLevel{
       if(up&&down&&abs(up.x-down.x)<2.5&&abs(up.r-down.r)<2.5){
         const x=(up.x+down.x)/2+.5/scale,r=(up.r+down.r)/2+.5/scale;
         result={...result,rugs:[...previous,box(x,up.s,r,up.y),box(x,down.y,r,down.s)]};
+        // Read the short stand independently of the lamp centre. Only
+        // extend to the neighbouring mat if the top edge continues in
+        // the hatching and the intervening space is clear.
+        const stand=result.nightstands?.find(within(-3,-48,14,-20));
+        if(stand&&result.bedsideLights?.some(within(-3,-48,14,-20))){
+          const q=stand.map(local),l=min(...q.map(t=>t.x)),e=max(...q.map(t=>t.x)),y=min(...q.map(t=>t.y));
+          const print=find(up.s-.7,up.s+.7,t=>edge(l+1,t,e-.7,t));
+          const overlaps=(q:Point[])=>{
+            const a=q.map(local);
+            return a.some(t=>t.y<y-.3)&&a.some(t=>t.y>up.s+.3)&&a.some(t=>t.x>l)&&a.some(t=>t.x<e);
+          };
+          const blocked=[...result.structuralWalls??[],...result.openings??[],...result.doors??[],...result.sliders??[]]
+            .some(t=>overlaps([t.a,t.b]))||[...result.wardrobes??[],...result.consoles??[],...result.beds??[],
+              ...result.bedsideShelves??[],...result.serviceVoids??[]].some(overlaps);
+          if(!blocked&&y-up.s>2&&y-up.s<8&&e-l>6&&e-l<12&&print.score>=15&&
+              edge(l+1,up.s-2,e-.7,up.s-2)<10){
+            const body=stand.map((p,i)=>q[i].y<y+.5?point(q[i].x,up.s):p);
+            result={...result,nightstands:result.nightstands?.map(p=>p===stand?body:p),
+              ...(result.fittedBacks?{fittedBacks:result.fittedBacks.map(t=>t.body===stand?{...t,body}:t)}:{})};
+          }
+        }
       }
     }
     const bounds=(t:Line)=>{
@@ -159,8 +180,8 @@ export function roomDetails(sheet:SheetPixels,input:Model):VolumeLevel{
       }
     }
     // Read the hatch inside the short return beside the entrance.
-    // The recess opens away from the adjacent dressing bank.
-    let wardrobes=result.wardrobes,bayCabinets=result.bayCabinets;
+    // A continuous outer leaf and two solid caps indicate an enclosed lining.
+    let wardrobes=result.wardrobes,bayCabinets=result.bayCabinets,liningInserts=result.liningInserts;
     const niche=wardrobes?.find(within(84,-146,95,-130));
     if(niche&&wardrobes&&wardrobes.filter(within(72,-124,89,-45)).length===3){
       const ext=niche.map(local),x=min(...ext.map(t=>t.x)),r=max(...ext.map(t=>t.x)),y=min(...ext.map(t=>t.y)),s=max(...ext.map(t=>t.y));
@@ -180,16 +201,25 @@ export function roomDetails(sheet:SheetPixels,input:Model):VolumeLevel{
             omit.add(t.t);
             add.push(trace(t.x,t.y,t.x,low-.7,t.t.widthPct?t.t.widthPct*w/(100*scale):2));
           }
-          omit.add(lip.t);
+          const cap=(t:number)=>find(t-1.6,t+1.6,v=>{
+            let count=0;
+            for(let i=1;i<20;i++)if(ink(rear+(front-rear)*i/20,v)>.45)count++;
+            return count;
+          }).score;
+          const closed=cap(low-.7)>=15&&cap(high+.7)>=15&&
+            find(front-2,front+1,v=>coverage(v,low+1,high-1)).score>=21&&
+            !conflict(rear-1,front+1,low,high);
+          if(!closed)omit.add(lip.t);
           add.push(trace(back.x,low-.7,lip.x,low-.7,1.4),trace(back.x,high+.7,lip.x,high+.7,1.4));
-          // The cabinet faces the living area. It must not seed a
-          // dressing-room finish in the connected space.
+          // Neither a recess nor an inset should seed a dressing finish.
           wardrobes=wardrobes.filter(q=>q!==niche);
-          bayCabinets=[...bayCabinets??[],box(front,low,rear,high)];
+          if(closed){
+            liningInserts=[...liningInserts??[],box(front-1.2,low,rear,high)];
+          }else bayCabinets=[...bayCabinets??[],box(front,low,rear,high)];
         }
       }
     }
-    if(omit.size)result={...result,openings,wardrobes,...(bayCabinets?{bayCabinets}:{}),structuralWalls:[...result.structuralWalls.filter(t=>!omit.has(t)),...add],
+    if(omit.size)result={...result,openings,wardrobes,...(liningInserts?{liningInserts}:{}),...(bayCabinets?{bayCabinets}:{}),structuralWalls:[...result.structuralWalls.filter(t=>!omit.has(t)),...add],
       ...(fittedBacks?{fittedBacks}:{})};
   }
   return result;
