@@ -1,22 +1,34 @@
 import type {VolumeLevel} from './volume-geometry';
-import type {RowSpace} from './volume-guest-row';
+import type {Bay,RowSpace} from './volume-guest-row';
 import type {FixtureFinish} from './volume-fixture-finishes';
 
 const {abs}=Math;
-export function guestLandings({span,box,rect,P}:RowSpace,n:VolumeLevel):VolumeLevel{
-  if(!n.guestFloors?.length||n.measuredFloors||n.cover||n.footprints?.length!==1||
+export function guestLandings({span,box,rect,P}:RowSpace,n:VolumeLevel,bays:Bay[]=[]):VolumeLevel{
+  if((!n.guestFloors?.length&&bays.length<2)||n.measuredFloors||n.cover||!n.footprints?.length||n.footprints.length>60||
     !n.halls?.length||!n.stairs?.length||!n.structuralWalls?.length||!n.sliders?.length)return n;
   const walls=(n.guestWallView??n.structuralWalls).map(span);
   const doors=[...n.passages??[],...n.doors??[]].map(span).filter(s=>s.h<1&&s.w>17);
   const h=walls.filter(z=>z.h<.5),v=walls.filter(z=>z.w<.5);
-  const patches:FixtureFinish[]=[],outline=n.footprints[0],slab=box(outline);
+  // A prepared page can split the slab into rings or omit the room label.
+  // An entry does not depend on room labels. Retain the renderer's even-odd
+  // slab clip and derive only the local material from verified bay edges.
+  const rooms=(n.guestFloors??[]).map(q=>box(q.ring));
+  for(const {hall,glass,walls} of bays){
+    if(rooms.some(q=>glass.x>=q.l&&glass.x<=q.r&&abs(q.b-glass.y)<3))continue;
+    const l=walls.find(a=>a.x<=glass.l),r=walls.find(a=>a.x>=glass.r);
+    if(l&&r)rooms.push(box(rect(l.x,hall.y,r.x,glass.y)));
+  }
+  if(!rooms.length)return n;
+  const rings=n.footprints.filter(q=>q.length>=3&&q.length<=512);
+  const slab=rings.map(box).find(q=>rooms.every(a=>a.x>=q.l&&a.x<=q.r&&a.y>=q.t&&a.y<=q.b));
+  if(!slab)return n;
+  const patches:FixtureFinish[]=[],outline=slab.q.length<=64?slab.q:rect(slab.l,slab.t,slab.r,slab.b);
   const changes=new Map<typeof walls[number],typeof walls[number]['s']>();
   const extra:typeof n.structuralWalls=[];
   const paint=(l:number,t:number,r:number,b:number,finish:'living'|'terrace')=>{
     if(l<slab.l||r>slab.r||t<slab.t||b>slab.b||r<=l||b<=t)return;
     patches.push({points:rect(l,t,r,b),finish,printed:true,localGrid:true});
   };
-  const rooms=n.guestFloors.map(q=>box(q.ring));
   const arrivals=n.stairs.map(box);
   const seats=(n.loungers??[]).map(box);
   for(const a of rooms){
