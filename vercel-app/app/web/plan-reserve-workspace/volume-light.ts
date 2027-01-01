@@ -1154,7 +1154,24 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         mesh.strip(a,b,g*.66,0,.24,undefined,undefined,g*.30);
         mesh.strip(a,b,g*.75,.24,.27,blue?[164,182,214]:[194,182,163],undefined,g*.32);
       }
-      for(const {a,b} of f.rails)mesh.strip(screen(a),screen(b),gauge*scale*.72,0,.12);
+      for(const {a,b,lip,slats,gauge:measured} of f.rails){
+        const thickness=measured?Math.max(.75,measured*scale):gauge*scale*.72;
+        if(lip){
+          // A slab nosing outside the glazing stays at floor level.
+          mesh.strip(screen(a),screen(b),thickness,0,.012,[184,178,171],[209,205,196]);
+        }else if(slats){
+          // Keep the outside face and head flush with the two adjoining
+          // frames. The space between each pair of battens remains open.
+          const at=(t:number)=>screen({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t});
+          mesh.strip(at(0),at(1),thickness,0,.018);
+          for(let i=0;i<slats;i++)mesh.strip(at((i+.32)/slats),at((i+.68)/slats),thickness,
+            .018,cutaway?.12:.91,blue?[149,171,205]:[182,164,136],blue?[200,216,239]:[216,202,176]);
+          if(!cutaway)mesh.strip(at(0),at(1),thickness,.91,1);
+        }else if(measured&&!cutaway){
+          mesh.strip(screen(a),screen(b),thickness,0,.018);
+          mesh.strip(screen(a),screen(b),thickness,.91,1);
+        }else mesh.strip(screen(a),screen(b),thickness,0,.12);
+      }
       for(const q of f.recycling??[])mesh.recyclingUnit(q.map(screen));
       for(const q of f.equipment??[])mesh.serviceModule(q.map(screen),false);
       for(const q of f.racks??[])mesh.serviceModule(q.map(screen),true);

@@ -32,7 +32,7 @@ export function layerReader(env=process.env) {
   };
 }
 
-async function unpack(response:Response,expected:number,signal:AbortSignal) {
+export async function unpack(response:Response,expected:number,signal:AbortSignal) {
   const reader=response.body?.getReader();
   if(!reader)throw Error('EMPTY');
   try{

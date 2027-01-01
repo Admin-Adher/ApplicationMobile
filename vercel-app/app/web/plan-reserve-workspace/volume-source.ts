@@ -74,7 +74,9 @@ import type { FloorDetail } from './volume-footprint';
 import type { Bay } from './volume-bays';
 import { corroboratedCover, traceCover } from './volume-cover';
 import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
+import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { PlanAnalysis, PlanFeature, PlanMemory, Point } from '../../../../lib/copilot/plan-intelligence';
+import type { Category, Review } from './volume-learning';
 import { gridRegistration } from './volume-registration';
 import { pairStairRuns } from './volume-stair-pairing';
 import { insideRoom, type VolumeLevel } from './volume-geometry';
@@ -104,8 +106,8 @@ export type VolumeInput = VolumeSheet & {
 type Axis = Point & {label: string};
 export type SheetGeometry = {
   level: VolumeLevel;
-  study?:()=>{sheet:import('../../../../lib/copilot/plan-extract-raster').SheetPixels;rooms:PlanFeature[]};
-  withChecks?:(kinds:import('./volume-learning').Category[])=>VolumeLevel;
+  study?:()=>{sheet:SheetPixels;rooms:PlanFeature[]};
+  withChecks?:(kinds:Category[])=>VolumeLevel;
   axes: Axis[];
   planRatio?: number;
   sections?: ReturnType<typeof sectionFrame>;
@@ -305,20 +307,21 @@ function patchWalls({width:w,height:h}:{width:number;height:number},fixes:PlanFe
 export async function sheetGeometry(
   sheet: VolumeSheet, analysis: PlanAnalysis | undefined, memory: PlanMemory,
   pins: PlanPin[], lang: Lang, assetId?: string, image?: string, owner?: string,
+  prepared?: {raster:SheetPixels; hints:(family:Review['family'])=>Category[]},
 ): Promise<SheetGeometry> {
   if (!analysis || !Number.isFinite(analysis.width + analysis.height) ||
       !(analysis.width > 0 && analysis.height > 0)) throw Error('EMPTY');
   const {features,candidates,structure}=await volumeCandidates(analysis,memory,lang);
-  if (!candidates.length && (!image || !structure.length)) throw Error('EMPTY');
+  if (!candidates.length && ((!image && !prepared) || !structure.length)) throw Error('EMPTY');
   let rooms:PlanFeature[]=candidates;
   let accessRooms:PlanFeature[]|undefined;
-  let raster:import('../../../../lib/copilot/plan-extract-raster').SheetPixels|undefined;
+  let raster:SheetPixels|undefined;
   let surfaces:Partial<VolumeLevel>={};
   let registrationWalls:VolumeLevel['structuralWalls'];
-  if(image){
+  if(image||prepared){
     const tools=await import('./volume-tools');
     const {readVolumeRaster,volumeFootprint,volumeSupportedRooms,traceVolumeWalls}=tools;
-    raster=await readVolumeRaster(image);
+    raster=prepared?.raster??await readVolumeRaster(image);
     rooms=volumeSupportedRooms(raster,analysis,candidates);
     const bays:Bay[]=[];
     const measured=structure===candidates?rooms:volumeSupportedRooms(raster,analysis,structure);
@@ -411,8 +414,10 @@ export async function sheetGeometry(
     const {auditVolume,checkCourt,reviewIdentity,readReview,observe}=await import('./volume-tools');
     const id=owner&&assetId?await reviewIdentity(owner,sheet.projectId,sheet.planId,assetId,
       sheet.version??'',sheet.page??1,level):undefined;
-    const review=id?readReview(id):undefined;
-    const watch=review?.watch??[],automatic=review?.automatic??[];
+    // A background rebuild has no local vote or storage. Shared hints can
+    // request extra checks but cannot veto the sheet's measured repairs.
+    const review=id&&!prepared?readReview(id):undefined;
+    const watch=review?.watch??[],automatic=review?.automatic??(id&&prepared?prepared.hints(id.family):[]);
     const original=level, pixels=raster;
     const options={watch,automatic,accessRooms,lines:analysis.lines};
     const result=auditVolume(raster,original,options);
@@ -500,7 +505,7 @@ export async function sheetGeometry(
     level={...checked.level,quality:{report:checked.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
     // pass. An explicit local assessment takes precedence for this page.
-    if(review)study=()=>({sheet:pixels,rooms:accessRooms??rooms});
+    if(review||prepared)study=()=>({sheet:pixels,rooms:accessRooms??rooms});
     if(review)withChecks=kinds=>{
       const extra=kinds.filter(k=>!watch.includes(k));
       if(!extra.length||review.vote)return level;

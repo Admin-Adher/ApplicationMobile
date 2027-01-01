@@ -13,7 +13,9 @@
 .switcher{justify-content:center;flex-wrap:wrap}
 .switcher button[aria-pressed=true]{background:#102743;border-color:#102743;color:white}
 .stage{flex:1;min-height:320px;border-block:1px solid #dfe6ef}
-.page footer{justify-content:space-between;font-size:12px;color:#4b617b}
+.page footer{justify-content:space-between;font-size:12px;color:#4b617b;flex-wrap:wrap}
+.edition{display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap;overflow-wrap:anywhere}
+.sync{padding:3px 9px;border-radius:20px;background:#dff4ef;color:#135f51;font-weight:600}
 .lock{display:grid;place-items:center;flex:1;padding:24px 16px}
 .lock section{width:min(100%,435px);background:white;box-shadow:0 12px 40px #1934560c;border:1px solid #e0e6ee;border-radius:22px;padding:clamp(20px,4vw,36px)}
 .lock svg{color:#2156ed}
