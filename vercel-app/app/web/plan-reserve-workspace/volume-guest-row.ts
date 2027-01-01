@@ -104,7 +104,7 @@ export function guestRow(sheet:SheetPixels,n:VolumeLevel,sanitary:boolean):Volum
     changes.set(inner.s,{a:P(q.x,q.t),b:P(q.x,inner.b),widthPct:q.w/20});
     replaced.add(lining);
   }
-  for(const {glass,hall,walls,beds:group} of bays){
+  for(const {glass,hall,side,walls,beds:group} of bays){
     const {l,r,y,w}=glass;
     // Keep room boundaries, markers and verified geometry untouched.
     const room=n.rooms.find(a=>a.kind==='room'&&a.polygon?.length&&!a.confirmed&&!a.candidate&&!a.reference&&!a.inferred&&!a.learned&&
@@ -112,11 +112,24 @@ export function guestRow(sheet:SheetPixels,n:VolumeLevel,sanitary:boolean):Volum
     if(room?.polygon&&room.polygon.length<=256){
       const shape=box(room.polygon);
       const left=max(...walls.filter(a=>a.x<=l).map(a=>a.x)),right=min(...walls.filter(a=>a.x>=r).map(a=>a.x));
-      const blocked=traces.some(a=>a.x>l+5&&a.x<r-5&&a.y>hall.y+5&&a.y<y-5&&max(a.w,a.h)>9);
-      if(!blocked&&abs(shape.b-y)<7&&abs(shape.l-l)<9&&abs(shape.r-r)<9&&shape.t<hall.y+6&&
-        shape.q.every(p=>Y(p)>=hall.y-7||wardrobes.some(a=>a.l>=l-7&&a.r<=r+7&&X(p)>=a.l-3&&X(p)<=a.r+3))&&
-        shape.q.every(p=>Y(p)<hall.y+7||Y(p)>y-10||X(p)<l+7||X(p)>r-7||wardrobes.some(a=>abs(a.b-Y(p))<3&&X(p)>=a.l-2&&X(p)<=a.r+2))){
-        floors.push({id:room.id,ring:rect(left,hall.y,right,y)});
+      // At a paired wet core the hall detector may select either
+      // parallel face of the service duct. Follow the bathroom return
+      // to the bedroom-side face. Do not shift the actual doorway.
+      const wetToRight=side.x>hall.x;
+      const far=wetToRight?right:left;
+      const returns=v.filter(s=>abs(s.x-side.x)<2&&abs(s.t-side.b)<3&&abs(s.b-hall.y)<19);
+      const faces=h.filter(s=>abs(s.y-hall.y)<19&&s.l<=min(side.x,far)+5&&s.r>=max(side.x,far)-5);
+      const pair=faces.filter(s=>returns.some(a=>abs(a.b-s.y)<2)&&
+        faces.some(b=>s.y-b.y>6&&s.y-b.y<18&&min(abs(hall.y-b.y),abs(hall.y-s.y))<3));
+      const end=pair.length===1?pair[0]:undefined;
+      const start=end?end.y:hall.y;
+      const limit=end?min(...faces.filter(s=>s.y<=start&&s.y>start-18).map(s=>s.y)):start;
+      const blocked=traces.some(a=>a.x>l+5&&a.x<r-5&&a.y>start+5&&a.y<y-5&&max(a.w,a.h)>9);
+      const nearCloset=(p:Point)=>wardrobes.some(a=>a.l>=l-7&&a.r<=r+7&&X(p)>=a.l-3&&X(p)<=a.r+3&&Y(p)>=a.t-28&&Y(p)<=a.b+5);
+      if(!blocked&&abs(shape.b-y)<7&&abs(shape.l-l)<9&&abs(shape.r-r)<9&&shape.t<start+6&&
+        shape.q.every(p=>Y(p)>=limit-7||nearCloset(p))&&
+        shape.q.every(p=>Y(p)<start+7||Y(p)>y-10||X(p)<l+7||X(p)>r-7||nearCloset(p))){
+        floors.push({id:room.id,ring:rect(left,start,right,y)});
       }
     }
     const front=accesses.find(a=>a.h<.5&&abs(a.x-hall.x)<6&&a.y<hall.y-.75*w);
