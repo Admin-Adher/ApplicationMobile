@@ -904,7 +904,10 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     if(!run?.ascent||!polygon)return;
     const delta=run.arrival ? f.rise*f.stairFactor : 0;
     const exterior=run.exterior;
-    const complete=[...polygon,...run.fold?.lower??[],...run.landing??[],...exterior?.turn?.flat()??[],...exterior?.tail??[],...exterior?.entry??[],...cutaway?[]:exterior?.bridge??[]];
+    // These columns belong to the descending stair. Draw from its lower
+    // datum in the same depth buffer as the treads, never above the floor.
+    const supports=f.posts.filter(q=>q.flight===index);
+    const complete=[...supports.flatMap(q=>[q.a,q.b]),...polygon,...run.fold?.lower??[],...run.landing??[],...exterior?.turn?.flat()??[],...exterior?.tail??[],...exterior?.entry??[],...cutaway?[]:exterior?.bridge??[]];
     const xs=complete.map(p=>p.x),ys=complete.map(p=>p.y);
     const x0=Math.max(0,Math.floor((padX+Math.min(...xs)-2)*scale));
     const y0=Math.max(0,Math.floor((padY+Math.min(...ys)+delta-f.rise*(f.stairFactor+.4)-2)*scale));
@@ -919,6 +922,13 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       (f.nominalRise??f.rise)*scale);
     const screen=(p:Point)=>({x:(padX+p.x)*scale-x0,y:(padY+p.y+delta)*scale-y0});
     const upper=polygon.map(screen),factor=f.stairFactor;
+    if(run.fold&&run.arrival&&!cutaway){
+      for(const post of supports){
+        const a=screen(post.a),b=screen(post.b);
+        const size=Math.hypot(a.x-b.x,(a.y-b.y)/Math.sin(f.tilt));
+        mesh.strip(a,b,size,0,factor,[215,210,199],[188,184,175]);
+      }
+    }
     if(run.fold&&run.landing){
       const {lower,steps}=run.fold,join=factor*steps/run.steps;
       mesh.stair(lower.map(screen),steps,-1,join,0,factor,true);
@@ -1255,7 +1265,11 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
           !!f.wetZones?.some(z=>q.ring.every(p=>insideRoom(p,z))));
         mesh.fitting(q.kind,q.ring.map(screen),q.showerFloor?.map(screen),q.showerBacking,q.cabinet?.map(screen),shared,q.basinSpan,q.poolCushion);
       }
-      for(const {a,b,square} of f.posts)mesh.post(screen(a),screen(b),gauge*scale,square,cutaway?.12:1);
+      for(const {a,b,square,flight} of f.posts){
+        // Keep the square footprint visible from above, even if an
+        // assembled lower floor supplies the paired flight.
+        mesh.post(screen(a),screen(b),gauge*scale,square,flight!==undefined?.016:cutaway?.12:1);
+      }
       // Louver spacing and elevation are illustrative. No transparent pane.
       for(const q of f.ventGrilles??[]){
         const [a,b,,d]=q.map(screen),depth=Math.hypot(d.x-a.x,d.y-a.y);

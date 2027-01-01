@@ -23,7 +23,7 @@ function mapExterior(e:ExteriorStair,fn:(p:Point)=>Point):ExteriorStair{
   return {...e,...(e.turn?{turn:e.turn.map(q=>q.map(fn))}:{}),entry:e.entry.map(fn),bridge:e.bridge?.map(fn),tail:e.tail?.map(fn)};
 }
 export type StairRun = {fold?:{lower:Point[];steps:number};landing?:Point[];exterior?:ExteriorStair;steps:number; ascent?:1|-1; arrival?:true; inferred?:true; paired?:true};
-type PostTrace=WallTrace & {square?:true};
+type PostTrace=WallTrace & {square?:true;flight?:number};
 type RailDetail={slats?:number;lip?:true};
 export type VolumeLevel = VerticalMeasures & {
   envelope?:import("./volume-envelope").Envelope;
@@ -569,7 +569,8 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
       ...((lines===level.sliders||lines===level.doors||lines===level.rails)&&w.widthPct&&w.widthPct>0&&w.widthPct<1?{gauge:w.widthPct*span/100}:{}),
       ...(lines===level.rails&&w.lip===true?{lip:true as const}:{}),
       ...(lines===level.rails&&w.slats&&Number.isInteger(w.slats)&&w.slats>=3&&w.slats<=64?{slats:w.slats}:{}),
-      ...(lines===level.posts&&w.square===true?{square:true as const}:{})})) : [];
+      ...(lines===level.posts&&w.square===true?{square:true as const,
+        ...(w.flight!==undefined && Number.isInteger(w.flight) && stairRuns[w.flight]?.arrival && stairRuns[w.flight]?.fold ?{flight:w.flight}:{})}:{})})) : [];
   const panelTracks=mapLines(level.panelTracks),swingPairs=mapLines(level.swingPairs);
   const thresholds=mapLines(level.thresholds),doors=mapLines(level.doors),passages=mapLines(level.passages);
   const jambs=mapLines(level.jambs),suiteAccess=mapLines(level.suiteAccess),slidingAccess=mapLines(level.slidingAccess);
@@ -808,7 +809,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const mapLines=(lines:(PostTrace & RailDetail & {stagger?:1|-1;frameCut?:boolean;panels?:number;gauge?:number})[])=>lines.map(l=>({a:project(l.a),b:project(l.b),panels:l.panels,...(l.stagger?{stagger:l.stagger}:{}),...(l.frameCut?{frameCut:true}:{}),
       ...(l.lip?{lip:true as const}:{}),...(l.slats?{slats:l.slats}:{}),
       ...(l.gauge?{gauge:l.gauge*scale}:{}),
-      ...(l.square===true?{square:true as const}:{})}));
+      ...(l.square===true?{square:true as const,...(l.flight!==undefined?{flight:l.flight}:{})}:{})}));
     const panelTracks=mapLines(floor.panelTracks),swingPairs=mapLines(floor.swingPairs);
     const basinFaces=floor.basinFaces.map(r=>r?.map(project));
     const bathSurrounds=(floor.bathSurrounds??[]).map(q=>q.map(project));

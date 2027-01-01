@@ -648,6 +648,10 @@ export function VolumeViewer({entryView,cameraOwner,levels,activeId,selectedPinI
             <span>{lang==='fr'?'Le bord devant les baies est tracé au sol. Sa hauteur reste à vérifier en coupe.'
               :lang==='es'?'El borde frente a los ventanales se muestra en el suelo. Comprueba su altura en sección.'
               :'The edge outside the sliding doors is shown in plan. Verify its height in section.'}</span>}
+          {details && !drawing && !fallback && scene.some(f=>f.posts.some(q=>q.flight!==undefined)) &&
+            <span>{lang==='fr'?'Les supports suivent l’escalier. Les hauteurs des ouvertures et de la rive du bassin, les lampes, la banquette et le tapis sont estimés.'
+              :lang==='es'?'Los soportes siguen la escalera. Las alturas de los vanos y del borde de la piscina, las lámparas, el banco y la alfombra son estimaciones.'
+              :'Supports follow the stairs. Opening and pool edge heights, lamps, bench and rug are estimates.'}</span>}
           {details && !drawing && !fallback && scene.some(f=>f.roofOutlets?.length) &&
             <span>{lang==='fr'?'Le cercle sur la surface grisée indique une évacuation pluviale probable.'
               :lang==='es'?'El círculo en la superficie gris indica un posible desagüe pluvial.'
