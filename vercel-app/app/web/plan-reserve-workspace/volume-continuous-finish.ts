@@ -16,8 +16,21 @@ export function continuousFinish(level:VolumeLevel,lines:PlanAnalysis['lines']|u
   if(front?.length!==1||!level.terracePools[0].every(p=>p.x>x&&p.x<r&&p.y>end&&p.y<front[0].a.y))return level;
   const rim=front[0].a.y;
   const rooms=level.rooms.filter(p=>p.kind==='room'&&p.x>x&&p.x<r&&p.y>top&&p.y<rim);
-  if(rooms.length!==3||rooms.some(p=>p.confirmed||p.candidate||p.inferred||p.learned||p.reference))return level;
-  const [kitchen,lounge,deck]=rooms.sort((p,q)=>p.y-q.y);
+  if((rooms.length!==3&&rooms.length!==4)||rooms.some(p=>p.confirmed||p.candidate||p.inferred||p.learned||p.reference))return level;
+  const [kitchen,lounge,deck,basin]=rooms.sort((p,q)=>p.y-q.y);
+  // A registered outline can turn an unbounded pool label into a fourth
+  // room. It must describe the same measured basin, never an extra room
+  // on the deck. Keep the outline for picking and for the water renderer.
+  if(basin){
+    const pool=level.terracePools[0];
+    if(pool.length!==4||!basin.polygon||basin.polygon.length!==4||
+      !/^PISCINA(?:\s+[A-Z]{0,2}\d{1,5}[A-Z]?)?$/i.test(basin.label.trim()))return level;
+    const xs=pool.map(p=>p.x),ys=pool.map(p=>p.y);
+    const left=Math.min(...xs),right=Math.max(...xs),near=Math.min(...ys),far=Math.max(...ys);
+    if(!(deck.y<near&&left<basin.x&&basin.x<right&&near<basin.y&&basin.y<far)||
+      !pool.every(p=>basin.polygon!.some(q=>Math.abs(p.x-q.x)<(right-left)*.05&&
+        Math.abs(p.y-q.y)<(far-near)*.1)))return level;
+  }
   if(roomFinish(kitchen.label)!=='kitchen'||roomFinish(lounge.label)!=='living'||
     !/^TERRAZA[ /]/i.test(deck.label)||!(lounge.y<end&&deck.y>end)||
     !level.kitchens[0].top.every(p=>p.y>kitchen.y&&p.y<lounge.y&&p.x>x&&p.x<r))return level;

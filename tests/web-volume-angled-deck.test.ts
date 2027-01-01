@@ -77,6 +77,22 @@ function throughRoom(skip=''){
     const t=i*Math.PI/240;
     draw(.22-.95*Math.cos(t),-5.90+.95*Math.sin(t),.015,0);
   }
+  return {level,run,point,box,line};
+}
+
+function tracedRoom(skip=''){
+  const {level,run,point,box,line}=throughRoom();
+  const [left,right,,,head,shared,...returns]=level.structuralWalls!;
+  level.structuralWalls=[left,right,line(8.15,6.45,.25,0),line(8.15,7.1,8.85,0),
+    line(7.78,6.51,.64,-.07),...returns,line(.19,-12.91,0,7.05),
+    {...shared,a:point(7.97,-13.35)}];
+  if(skip==='wall')level.structuralWalls.push(head);
+  level.sliders!.push({...line(-.13,-13.28,8.1,0),panels:skip==='panels'?3:5});
+  level.rails=[line(8.15,6.43,skip==='rail'?-7:-8.15,0),line(10,6,6,0)];
+  level.terracePools!.unshift(box(.29,3.61,7.45,2.4));
+  level.poolShelves!.unshift(box(skip==='shelf'?5.8:6.44,3.61,1.3,2.4));
+  level.poolFittings=[box(.29,2.95,.60,.66)];
+  if(skip==='basin')level.terracePools![0][1]=point(7,3.61);
   return {level,run,point};
 }
 
@@ -131,5 +147,33 @@ describe('Dining terrace with a rotated pool',()=>{
     expect(out.footprints).toBe(level.footprints);
     expect(out.doors).toBeUndefined();
     expect(out.decks).toHaveLength(1);
+  });
+  it('keeps already matched pools and realigns a detected kitchen track without duplicating it',()=>{
+    const {level,run,point}=tracedRoom(),original=JSON.stringify(level),out=run();
+    expect(out.terracePools).toBe(level.terracePools);
+    expect(out.poolShelves).toBe(level.poolShelves);
+    expect(out.poolFittings).toBe(level.poolFittings);
+    expect(out.rails).toEqual(level.rails!.slice(1));
+    expect(out.sliders).toHaveLength(2);
+    expect(out.sliders![1].a.x).toBeCloseTo(point(0,-13.3).x,6);
+    expect(out.sliders![1].b.y).toBeCloseTo(point(8.15,-13.3).y,6);
+    const [floor]=prepareVolumes([out],out.id);
+    expect(floor.fittings).toHaveLength(2);
+    expect(floor.coffeeTables).toHaveLength(1);
+    expect(floor.consoles).toHaveLength(2);
+    expect(floor.bayCabinets).toHaveLength(1);
+    expect(floor.doors).toHaveLength(1);
+    expect(run(out)).toBe(out);
+    expect(JSON.stringify(level)).toBe(original);
+  });
+  for(const skip of ['basin','shelf','rail'])it('avoids reusing a mismatched '+skip,()=>{
+    const {level,run}=tracedRoom(skip);
+    expect(run()).toBe(level);
+  });
+  for(const skip of ['wall','panels'])it('preserves other kitchen geometry for conflicting '+skip,()=>{
+    const {level,run}=tracedRoom(skip),out=run();
+    expect(out.sliders).toBe(level.sliders);
+    expect(out.footprints).toBe(level.footprints);
+    expect(out.fittings).toHaveLength(2);
   });
 });

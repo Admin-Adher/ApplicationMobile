@@ -22,7 +22,8 @@ function fixture(angle=0,omit=''){
     const lip=omit!=='edge'&&Math.abs(y+18)<1;
     const slats=x<0&&x> -72&&y> -8&&y< -3&&(omit==='solid'||omit!=='bars'&&(-x%5)<2.5);
     const glass=x>0&&y<3.6&&(omit==='steps'?y> -3:y>1.5-Math.floor(x/36));
-    const short=x< -72&&y<1.6&&y>(x< -108&&omit!=='overlap'?-2.6:-.5);
+    const offset=omit==='shifted'||omit==='shifted-flat'?1:0;
+    const short=x< -72&&y<1.6&&y>(x< -108&&omit!=='overlap'&&omit!=='shifted-flat'?-2.6:-.5)+offset;
     if(lip||slats||glass||short||Math.abs(y+8)<1||omit==='fill'&&y< -8&&y> -18)
       pixels[j*width+i]=0xff000000;
   }
@@ -51,6 +52,11 @@ describe('Slatted recess between two tracks',()=>{
     const result=recessRails(sheet,level);
     expect(result.structuralWalls).toEqual(returns);
     expect(result.sliders).toBe(level.sliders);
+  });
+  it('resolves a short overlap one raster row deeper without splitting a flat track',()=>{
+    const shifted=fixture(0,'shifted'),flat=fixture(0,'shifted-flat');
+    expect(recessRails(shifted.sheet,shifted.level).sliders?.map(q=>q.panels)).toEqual([4,2]);
+    expect(recessRails(flat.sheet,flat.level).sliders).toBe(flat.level.sliders);
   });
   it.each(['bars','solid','edge','fill','steps','door','partition','boundary','duplicate','gauge'])(
     'leaves ambiguous recesses intact (%s)',reason=>{

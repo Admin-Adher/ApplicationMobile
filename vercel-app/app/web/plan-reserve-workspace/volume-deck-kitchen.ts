@@ -27,8 +27,18 @@ export function deckKitchen(level:VolumeLevel,{point,local,stroke,unit}:Frame):V
     return {line,l:min(a.x,b.x),r:max(a.x,b.x),t:min(a.y,b.y),b:max(a.y,b.y)};
   };
   const marks=walls.map(trace);
-  const west=marks.filter(q=>abs(q.l)<.1&&q.r>4&&q.r<6&&abs(q.t+13.35)<.1&&q.b-q.t<.04);
-  const east=marks.filter(q=>q.l>6&&q.l<7&&q.r>8.85&&abs(q.t+13.35)<.1&&q.b-q.t<.04);
+  // When the second slider is already recognised, a buffered jamb can
+  // carry the long false wall through the buffet instead of the head.
+  const upper=sliders.find(q=>{
+    const r=trace(q);
+    return q.panels===5&&!q.widthPct&&!q.frameCut&&abs(r.t+13.30)<.08&&r.b-r.t<.04&&
+      abs(r.l)<.18&&abs(r.r-8.15)<.22;
+  });
+  const west=upper
+    ?marks.filter(q=>abs(q.l-.19)<.04&&q.r-q.l<.04&&abs(q.t+12.9)<.1&&abs(q.b+5.9)<.07)
+    :marks.filter(q=>abs(q.l)<.1&&q.r>4&&q.r<6&&abs(q.t+13.35)<.1&&q.b-q.t<.04);
+  const east=marks.filter(q=>(upper?abs(q.l-trace(upper).r)<.04:q.l>6&&q.l<7)&&
+    q.r>8.85&&abs(q.t+13.35)<.1&&q.b-q.t<.04);
   const pier=marks.filter(q=>abs(q.l)<.08&&q.r-q.l<.04&&abs(q.t+14.3)<.1&&abs(q.b+12.9)<.1);
   const flank=marks.filter(q=>abs(q.l+.51)<.05&&q.r-q.l<.04&&abs(q.t+2.25)<.2&&q.b>1);
   const backing=marks.filter(q=>abs(q.l-8.95)<.05&&q.r-q.l<.04&&abs(q.t+13.65)<.1&&abs(q.b+9.04)<.05);
@@ -43,7 +53,7 @@ export function deckKitchen(level:VolumeLevel,{point,local,stroke,unit}:Frame):V
     q.b> -14.2&&q.t<-.08&&q.l<.4&&q.r>-.62||
     q.b> -13.6&&q.t< -13.1&&q.l<8.8&&q.r>0||
     q.b> -13.2&&q.t< -9.1&&q.l<8.8&&q.r>8;
-  if([...walls.filter(q=>!remove.has(q)),...sliders,...level.doors??[],...level.openings??[],
+  if([...walls.filter(q=>!remove.has(q)),...sliders.filter(q=>q!==upper),...level.doors??[],...level.openings??[],
       ...level.passages??[],...level.slidingAccess??[]].map(trace).some(occupied))return level;
   const storage=[...level.wardrobes??[],...level.consoles??[],...level.bayCabinets??[],
     ...(level.fittings??[]).map(t=>t.ring)];
@@ -123,8 +133,9 @@ export function deckKitchen(level:VolumeLevel,{point,local,stroke,unit}:Frame):V
     segment(-.51,head-.05,.22,head-.05),segment(-.51,foot+.05,.22,foot+.05),
     segment(face,foot,face,-4.44),segment(-.51,-4.44,.22,-4.44),
     segment(-.29,-4.44,-.29,-.52),segment(-.33,-.48,.22,-.48),segment(-.055,-.5,-.055,0));
+  const kitchenBay={...segment(0,track,8.15,track,.25),panels:5};
   return {...level,structuralWalls:parts,footprints:slab,
-    sliders:[...sliders,{...segment(0,track,8.15,track,.25),panels:5}],
+    sliders:upper?sliders.map(q=>q===upper?kitchenBay:q):[...sliders,kitchenBay],
     doors:[...level.doors??[],segment(face,head,face,foot)],
     bayCabinets:[...level.bayCabinets??[],counter],
     consoles:[...level.consoles??[],buffet,sideboard]};
