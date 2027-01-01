@@ -104,26 +104,66 @@ export function guestRow(sheet:SheetPixels,n:VolumeLevel,sanitary:boolean):Volum
     changes.set(inner.s,{a:P(q.x,q.t),b:P(q.x,inner.b),widthPct:q.w/20});
     replaced.add(lining);
   }
+  const voids=[...n.serviceVoids??[]];
+  const openings=bars.slice(n.structuralWalls.length).map(span);
   for(const {glass,hall,side,walls,beds:group} of bays){
     const {l,r,y,w}=glass;
+    const left=max(...walls.filter(a=>a.x<=l).map(a=>a.x)),right=min(...walls.filter(a=>a.x>=r).map(a=>a.x));
+    // At a paired wet core the hall detector may select either
+    // parallel face of the service duct. Follow the bathroom return
+    // to the bedroom-side face. Do not shift the actual doorway.
+    const wetToRight=side.x>hall.x;
+    const far=wetToRight?right:left;
+    const returns=v.filter(s=>abs(s.x-side.x)<2&&abs(s.t-side.b)<3&&abs(s.b-hall.y)<19);
+    const faces=h.filter(s=>abs(s.y-hall.y)<19&&s.l<=min(side.x,far)+5&&s.r>=max(side.x,far)-5);
+    const pair=faces.filter(s=>returns.some(a=>abs(a.b-s.y)<2)&&
+      faces.some(b=>s.y-b.y>6&&s.y-b.y<18&&min(abs(hall.y-b.y),abs(hall.y-s.y))<3));
+    // A trace can stop at the nearer edge. Extend it only if the
+    // short return is printed through the gap, clear of all openings.
+    const short=returns.find(s=>hall.y-s.b>6&&hall.y-s.b<18&&
+      faces.some(t=>abs(t.y-s.b)<2));
+    const bridge=short&&faces.find(s=>abs(s.y-hall.y)<1&&
+      !openings.some(a=>a.r>=side.x-1&&a.l<=side.x+1&&a.b>short.b+1&&a.t<s.y-1)&&
+      [-2,-1,0,1,2].some(dx=>[.15,.32,.5,.68,.85].every(f=>ink(side.x+dx,short.b+(s.y-short.b)*f))));
+    const end=pair.length===1?pair[0]:bridge;
+    const start=end?end.y:hall.y;
+    const limit=end?min(...faces.filter(s=>s.y<=start&&s.y>start-18).map(s=>s.y)):start;
+    // A room label or a surveyed polygon can include the back of a WC.
+    // Keep this closed strip independent of room paint and quantities.
+    // All four sides must be traced, and no opening may enter it.
+    if(end&&start-limit>6&&voids.length<100){
+      const l=min(side.x,far),r=max(side.x,far);
+      const closed=v.some(s=>abs(s.x-far)<2&&s.t<=limit+1&&s.b>=start-1);
+      const enters=(s:ReturnType<typeof box>)=>s.r>l+1&&s.l<r-1&&s.b>limit-1&&s.t<start+1;
+      if(closed&&r-l>25&&r-l<w*.82&&!openings.some(enters)&&
+        !voids.some(q=>q.length===4&&enters(box(q)))&&
+        ![...n.beds,...n.wardrobes,...n.baths??[],...n.toilets??[]].some(q=>enters(box(q)))){
+        if(short&&end===bridge)resize(short,short.t,start);
+        voids.push(rect(l,limit,r,start));
+        // A solid square across the strip is a pier, unlike a dashed
+        // centre line. Bound its width by the depth between both faces.
+        const depth=start-limit;
+        let begin:number|undefined;
+        for(let x=Math.floor(l)-4;x<=Math.ceil(r)+4;x++){
+          if(x<r+4&&[.27,.36,.48,.6].every(f=>ink(x+.5,limit+depth*f,179))){
+            begin??=x;continue;
+          }
+          if(begin===undefined)continue;
+          const leftEdge=begin<l&&x-begin>depth+2?l:begin;
+          const rightEdge=x>r&&x-begin>depth+2?r:x;
+          const width=rightEdge-leftEdge,c=(leftEdge+rightEdge)/2,cy=(limit+start)/2;
+          if(c>l&&c<r&&width>=9&&abs(width-depth)<3&&posts.length<100&&
+            !posts.some(p=>abs(span(p).x-c)<depth&&abs(span(p).y-cy)<depth))
+            posts.push({a:P(c-depth/2,cy),b:P(c+depth/2,cy),square:true});
+          begin=undefined;
+        }
+      }
+    }
     // Keep room boundaries, markers and verified geometry untouched.
     const room=n.rooms.find(a=>a.kind==='room'&&a.polygon?.length&&!a.confirmed&&!a.candidate&&!a.reference&&!a.inferred&&!a.learned&&
       X(a)>l&&X(a)<r&&Y(a)>hall.y-3&&Y(a)<y);
     if(room?.polygon&&room.polygon.length<=256){
       const shape=box(room.polygon);
-      const left=max(...walls.filter(a=>a.x<=l).map(a=>a.x)),right=min(...walls.filter(a=>a.x>=r).map(a=>a.x));
-      // At a paired wet core the hall detector may select either
-      // parallel face of the service duct. Follow the bathroom return
-      // to the bedroom-side face. Do not shift the actual doorway.
-      const wetToRight=side.x>hall.x;
-      const far=wetToRight?right:left;
-      const returns=v.filter(s=>abs(s.x-side.x)<2&&abs(s.t-side.b)<3&&abs(s.b-hall.y)<19);
-      const faces=h.filter(s=>abs(s.y-hall.y)<19&&s.l<=min(side.x,far)+5&&s.r>=max(side.x,far)-5);
-      const pair=faces.filter(s=>returns.some(a=>abs(a.b-s.y)<2)&&
-        faces.some(b=>s.y-b.y>6&&s.y-b.y<18&&min(abs(hall.y-b.y),abs(hall.y-s.y))<3));
-      const end=pair.length===1?pair[0]:undefined;
-      const start=end?end.y:hall.y;
-      const limit=end?min(...faces.filter(s=>s.y<=start&&s.y>start-18).map(s=>s.y)):start;
       const blocked=traces.some(a=>a.x>l+5&&a.x<r-5&&a.y>start+5&&a.y<y-5&&max(a.w,a.h)>9);
       const nearCloset=(p:Point)=>wardrobes.some(a=>a.l>=l-7&&a.r<=r+7&&X(p)>=a.l-3&&X(p)<=a.r+3&&Y(p)>=a.t-28&&Y(p)<=a.b+5);
       if(!blocked&&abs(shape.b-y)<7&&abs(shape.l-l)<9&&abs(shape.r-r)<9&&shape.t<start+6&&
@@ -193,7 +233,9 @@ export function guestRow(sheet:SheetPixels,n:VolumeLevel,sanitary:boolean):Volum
     }
   }
   return guestSymbols(space,n,bays,sanitary,{
-    ...n,...(replaced.size?{posts,caseworkLinings:n.caseworkLinings?.filter(q=>!replaced.has(q))}:{}),guestFloors:floors,structuralWalls:n.structuralWalls.map(s=>changes.get(s)??s),
+    ...n,...(voids.length>(n.serviceVoids?.length??0)?{serviceVoids:voids}:{}),
+    ...(posts.length!==(n.posts?.length??0)?{posts}:{}),
+    ...(replaced.size?{caseworkLinings:n.caseworkLinings?.filter(q=>!replaced.has(q))}:{}),guestFloors:floors,structuralWalls:n.structuralWalls.map(s=>changes.get(s)??s),
     headboardBackings:n.headboardBackings?.flatMap(q=>pads.get(q)??[q]),
     ...(tops.size?{guestCounterAxes:n.insetCounters}:{}),
     insetCounters:n.insetCounters.map(q=>tops.get(q)??q),consoles:n.consoles?.map(q=>desks.get(q)??q)

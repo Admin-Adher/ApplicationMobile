@@ -133,4 +133,36 @@ describe('Paired guest bays',()=>{
     n.halls=[line(222,390,252,390),line(388,390,418,390)];
     expect(guestRow(sheet,n,true).guestFloors!.map(t=>box(t.ring).t)).toEqual([390,390]);
   });
+  it('keeps closed service strips out of the floor even with surveyed or missing room labels',()=>{
+    const {sheet,n,line,rect}=fixture();
+    n.structuralWalls!.push(line(252,335,252,402),line(388,335,388,402),
+      line(252,390,320,390),line(320,390,388,390),line(252,402,388,402));
+    n.rooms=[{...n.rooms[0],confirmed:true}];
+    const out=guestRow(sheet,n,true);
+    expect(out.guestFloors).toEqual([]);
+    expect(out.rooms).toBe(n.rooms);
+    expect(out.serviceVoids).toEqual([rect(252,390,320,402),rect(320,390,388,402)]);
+    const scene=prepareVolumes([out],n.id);
+    expect(projectVolumes(scene,initialCamera,1200,700,n.id,false,false)[0].serviceVoids).toHaveLength(2);
+    n.doors!.push(line(261,390,288,390));
+    expect(guestRow(sheet,n,true).serviceVoids).toEqual([rect(320,390,388,402)]);
+    n.structuralWalls!.pop();
+    expect(guestRow(sheet,n,true).serviceVoids).toBeUndefined();
+  });
+  it('requires ink through a short return and separates a filled pier from a centre line',()=>{
+    const {sheet,n,line}=fixture();
+    n.halls![0]=line(222,402,252,402);
+    n.structuralWalls!.push(line(252,335,252,390),line(252,390,320,390),line(252,402,320,402));
+    expect(guestRow(sheet,n,true).serviceVoids).toBeUndefined();
+    for(let y=390;y<403;y++){
+      sheet.pixels[y*2000+253]=0;
+      sheet.pixels.fill(0,y*2000+273,y*2000+285);
+    }
+    sheet.pixels.fill(0,396*2000+253,396*2000+320);
+    const out=guestRow(sheet,n,true);
+    expect(out.structuralWalls!.at(-3)).toEqual(line(252,335,252,402));
+    expect(out.posts).toEqual([{...line(273,396,285,396),square:true}]);
+    n.doors!.push(line(252,390,252,402));
+    expect(guestRow(sheet,n,true).serviceVoids).toBeUndefined();
+  });
 });
