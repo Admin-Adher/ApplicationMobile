@@ -38,6 +38,7 @@ export type VolumeLevel = VerticalMeasures & {
   rooms: PlanFeature[];
   wetClips?:Point[][];
   footprints?: Point[][]; // observed sheet rings; holes and detached outlines use even-odd fill
+  slabRepairs?:Point[][];
   structuralWalls?: {a: Point; b: Point; widthPct?:number}[]; // detected segments, never close their gaps
   cover?: Cover;
   roofPatches?: Point[][];
@@ -348,6 +349,14 @@ function bedroomFinish(r:Footprint,rooms:Footprint[],level:VolumeLevel){
 }
 
 function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefined {
+  // Retain every original ring for the survey and export checks. Only
+  // discard exact, independently identified internal marks for viewing.
+  if(level.slabRepairs?.length&&level.slabRepairs.length<=16&&level.footprints?.length&&level.envelope?.kind==='garden'){
+    const [outer,...holes]=level.footprints;
+    const keep=holes.filter(r=>r.length>24||!r.every(t=>insideRoom(t,outer))||
+      !level.slabRepairs!.some(q=>q.length===r.length&&r.every((p,i)=>p.x===q[i].x&&p.y===q[i].y)));
+    level={...level,footprints:[outer,...keep]};
+  }
   const {width,height,offset={x:0,y:0}}=level;
   const scale=level.viewScale??1;
   if(!(scale>=.35&&scale<=1.05)||(level.viewScale!==undefined&&calibrated))return;

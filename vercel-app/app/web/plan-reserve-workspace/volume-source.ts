@@ -34,6 +34,8 @@ import {offsetEntry,twinReturns} from './volume-offset-entry';
 import {linkedWashrooms} from './volume-linked-washrooms';
 import {longBedsides} from './volume-long-bedsides';
 import {livingReturns} from './volume-living-returns';
+import {poolRim} from './volume-pool-rim';
+import {courtPockets} from './volume-court-pockets';
 import {recessRails,recessJambs} from './volume-recess-rails';
 import {cabinAccess} from './volume-cabin-access';
 import {dressingLanding} from './volume-dressing-landing';
@@ -498,7 +500,7 @@ export async function sheetGeometry(
       const seating=loggiaSeating(pixels,sanitary?sittingRoom(pixels,readingCorner(pixels,access)):access);
       const lounge=skewLounge(pixels,seating);
       const wetRooms=sanitary?linkedWashrooms(pixels,recessJambs(pixels,cabinAccess(pixels,dressingLanding(pixels,twinReturns(pixels,lounge))))):lounge;
-      return longBedsides(pixels,livingReturns(pixels,wetRooms));
+      return poolRim(pixels,longBedsides(pixels,livingReturns(pixels,wetRooms)));
     };
     const finished=withEnvelope(finish(result.level,watch),analysis.lines,analysis.partial);
     const checked=finished.envelope?.kind==='garden'&&!review?.vote
@@ -506,7 +508,8 @@ export async function sheetGeometry(
       :!review?.vote&&!analysis.partial?tileOpenings(raster,finished,result.report,options,auditVolume)
       :{level:finished,report:result.report};
     if(review)observe(review,checked.report);
-    level={...checked.level,quality:{report:checked.report,review}};
+    const display=analysis.partial||watch.length||review?.vote?checked.level:courtPockets(pixels,checked.level,analysis.lines);
+    level={...display,quality:{report:checked.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
     // pass. An explicit local assessment takes precedence for this page.
     if(review||prepared)study=()=>({sheet:pixels,rooms:accessRooms??rooms});
