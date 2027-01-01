@@ -1,3 +1,4 @@
+import {finishWings} from './volume-finish-wings';
 import {alignedJunctions} from './volume-aligned-junctions';
 import {sharedBack} from './volume-shared-back';
 import {doubleFront,recessedWing} from './volume-recessed-wing';
@@ -508,7 +509,7 @@ export async function sheetGeometry(
       const wetRooms=sanitary?linkedWashrooms(pixels,recessJambs(pixels,cabinAccess(pixels,dressingLanding(pixels,twinReturns(pixels,lounge))))):lounge;
       const edge=exposedElbow(pixels,poolRim(pixels,longBedsides(pixels,livingReturns(pixels,wetRooms))));
       const perimeter=poolEnd(pixels,cutReturn(pixels,edge));
-      return sharedBack(pixels,alignedJunctions(pixels,doubleFront(pixels,sanitary?recessedWing(pixels,perimeter):perimeter,analysis.lines)));
+      return finishWings(pixels,sharedBack(pixels,alignedJunctions(pixels,doubleFront(pixels,sanitary?recessedWing(pixels,perimeter):perimeter,analysis.lines))));
     };
     const finished=withEnvelope(finish(result.level,watch),analysis.lines,analysis.partial);
     const checked=finished.envelope?.kind==='garden'&&!review?.vote

@@ -134,8 +134,10 @@ export function paintFinishes(ctx:CanvasRenderingContext2D,f:ProjectedFloor,
   if(baths.length)paint(baths,'bath');
   // Registered patches share one origin and grain direction within this
   // footprint. Draw wet finishes last and batch equal materials together.
-  const local=f.fixtureZones?.filter(z=>z.localGrid);
-  if(local?.length&&sine>.001){
+  const registered=f.fixtureZones?.filter(z=>z.localGrid);
+  if(!registered?.length||sine<=.001)return;
+  for(const id of new Set(registered.map(z=>z.gridId))){
+    const local=registered.filter(z=>z.gridId===id);
     const [origin,b]=local[0].points;
     const dx=b.x-origin.x,dy=(b.y-origin.y)/sine,len=Math.hypot(dx,dy);
     if(len>0)for(const kind of new Set(local.map(z=>z.finish))){

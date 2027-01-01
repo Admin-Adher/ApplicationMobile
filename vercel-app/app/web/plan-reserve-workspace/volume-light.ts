@@ -1414,8 +1414,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false,false,!!fittings?.some(t=>t.poolCushion));
       for(const [i,table] of tables.entries())mesh.diningTable(table,f.squareTables?.some(q=>
         q.every((p,j)=>p.x===f.tables[i][j].x&&p.y===f.tables[i][j].y)));
-      for(const {a,b,casement,deepReveal,glassDepth} of f.openings){
-        if(glassDepth)sideGlass(screen(a),screen(b),glassDepth*scale,Math.sin(f.tilt),cutaway,blue,mesh.strip);
+      for(const {a,b,casement,deepReveal,glassDepth,pairedProfile} of f.openings){
+        if(glassDepth)sideGlass(screen(a),screen(b),glassDepth*scale,Math.sin(f.tilt),cutaway,blue,mesh.strip,pairedProfile);
         else if(casement){
           const band=windowBand(a,b,f.walls,f.tilt,gauge);
           mesh.casement(screen(band.a),screen(band.b),band.depth*scale,cutaway,!!deepReveal);
