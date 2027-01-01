@@ -219,7 +219,7 @@ export function worktopRenderer({width,height,sine,rise,unit,detail,blue,levels,
     if(!valid(q)||!valid(cabinet??q)||!visible(cabinet??q))return;
     vanity(cabinet??q,false,true,undefined,false,!!cabinet);
     const double=kind==='vanityDouble',right=kind==='vanityRight';
-    const measured=right&&basinSpan&&basinSpan[0]>.04&&basinSpan[1]<.96&&basinSpan[1]-basinSpan[0]>.12?basinSpan:undefined;
+    const measured=!double&&basinSpan&&basinSpan[0]>.04&&basinSpan[1]<.96&&basinSpan[1]-basinSpan[0]>.12?basinSpan:undefined;
     const radius=measured?(measured[1]-measured[0])/2:double?.10:right?.13:.18;
     const base=levels?.counter??.80*unit,top=levels?.basinRim??.88*unit;
     const high=Math.min(1,top+.10*wet);
