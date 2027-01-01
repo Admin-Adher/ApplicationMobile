@@ -1,3 +1,4 @@
+import {pairedLinings} from './volume-paired-linings';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import {insideRoom,type VolumeLevel} from './volume-geometry';
 import type {WallTrace} from './volume-walls';
@@ -196,5 +197,5 @@ export function completeBaySuite(level:VolumeLevel,f:Frame,lines:Text){
       if(circle(33,344,4.7,85))pieces.push({kind:'tableLamp',ring:box(28,339,38,349)});
     }
   }
-  return {...next,chairs,fittings,sideTables,rugs,sittingPieces:pieces,consoles};
+  return pairedLinings({...next,chairs,fittings,sideTables,rugs,sittingPieces:pieces,consoles},f,segment,rect,circle);
 }
