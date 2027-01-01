@@ -86,3 +86,22 @@ export function deskCut([a,b,,d]:Point[],tables:Point[][],sine:number){
   }
   if(matches.length===1)return matches[0];
 }
+
+// Locate the knee space along the front edge, in floor coordinates.
+// Only an unambiguous seat on a long desk can move the default opening.
+export function interiorDeskSeat([a,b,,d]:Point[],seats:Point[][],sine:number){
+  if(!(sine>0&&sine<=1&&a&&b&&d))return;
+  const u=b.x-a.x,v=(b.y-a.y)/sine,x=a.x-d.x,y=(a.y-d.y)/sine;
+  const run=u*u+v*v,depth=x*x+y*y,det=u*y-v*x;
+  if(!(depth>0&&run>66*depth&&run<71*depth&&Math.abs(det)>.98*Math.sqrt(run*depth)))return;
+  let found:number|undefined;
+  for(const q of seats){
+    if(q.length!==4)continue;
+    const dx=(q[0].x+q[2].x)/2-a.x,dy=((q[0].y+q[2].y)/2-a.y)/sine;
+    const t=(dx*y-dy*x)/det,front=(u*dy-v*dx)/det;
+    if(!(front>0&&front<1&&t>.16&&t<.84))continue;
+    if(found!==undefined)return;
+    found=t;
+  }
+  return found;
+}

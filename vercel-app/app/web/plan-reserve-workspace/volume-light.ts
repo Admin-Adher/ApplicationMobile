@@ -16,7 +16,7 @@ import {paintFinishes} from './volume-floor-materials';
 import {defaultCeiling} from './volume-heights';
 import { sofaGroups } from './volume-sofa-groups';
 import type { FloorElevation } from './volume-elevation';
-import { deskCut } from './volume-desk-returns';
+import { deskCut, interiorDeskSeat } from './volume-desk-returns';
 import { wallEnds, wallGauge } from './volume-jamb-ends';
 export { wallGauge } from './volume-jamb-ends';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
@@ -454,7 +454,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   // The first edge faces the aisle. Keep the recessed base, illustrative
   // door leaves and hardware inside the measured footprint, even for a
   // tapered bay or a mirrored return. Only the plan outline is measured.
-  function wardrobe(points:Point[],kind:'wardrobes'|'nightstands'|'consoles'|'bayCabinets'|'benches'='wardrobes',tables:Point[][]=[],single=false,sharedTop=false,writing=false){
+  function wardrobe(points:Point[],kind:'wardrobes'|'nightstands'|'consoles'|'bayCabinets'|'benches'='wardrobes',tables:Point[][]=[],single=false,sharedTop=false,writing=false,seats?:Point[][]){
     if(points.length!==4||!points.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y))||
        points.every(p=>p.x<0)||points.every(p=>p.x>width)||
        points.every(p=>p.y<0)||points.every(p=>p.y>height+rise))return;
@@ -510,7 +510,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     if(kind==='consoles'){
       const cut=deskCut(points,tables,sine);
-      const section=(lo:number,hi:number,top:number)=>{
+      const section=(lo:number,hi:number,top:number,continuous=false)=>{
         const span=hi-lo;
         if(span<=.002)return;
         plank(lo+span*.025,hi-span*.025,.17,.97,0,.105,edge,edge);
@@ -553,7 +553,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
         }
         plank(lo,hi,.025,1,top-.044,top-.033,pull,gilded);
         const stoneTop=material(blue?[202,219,241]:[225,211,188],'stone');
-        plank(lo,hi,0,1,top-.032,top,n<=2&&!sharedTop?oak:stoneTop,n<=2&&!sharedTop?cap:stoneTop);
+        plank(lo,hi,0,1,top-.032,top,n<=2&&!sharedTop&&!continuous?oak:stoneTop,n<=2&&!sharedTop&&!continuous?cap:stoneTop);
         if(fine&&cut&&span*run>depth*1.32){
           const pad=Math.min(span*.75,.90*depth/run);
           const x=lo+(span-pad)*.5;
@@ -561,7 +561,13 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
           plank(x+pad*.015,x+pad*.985,.109,.917,top+.001,top+.002,leather,leather);
         }
       };
-      if(writing){
+      const center=writing&&seats?interiorDeskSeat(points,seats,sine):undefined;
+      if(center!==undefined){
+        const left=center-.106,right=center+.106;
+        section(0,left,.818,true);section(right,1,.818,true);
+        plank(left,right,.93,1,.13,.78,edge,oak);
+        plank(left,right,0,1,.773,.818,oak,material(blue?[202,219,241]:[225,211,188],'stone'));
+      }else if(writing){
         // Drawer bank stops at the chair. Carry the work surface over
         // the open knee space, with a thin end cheek at the return.
         section(0,.775,.818);
@@ -1308,11 +1314,13 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       // Cabinet detectors store the back first. The mesh models the
       // front first, including its pull and the toe recess underneath.
       const tables=f.tables.map(q=>q.map(screen));
+      const deskSeats=f.deskLights?.length?f.chairs.map(q=>q.map(screen)):undefined;
       for(const kind of ['consoles','bayCabinets','benches'] as const)
         for(const [a,b,c,d] of f[kind]??[])mesh.wardrobe([d,c,b,a].map(screen),kind,tables,false,
           kind==='consoles'&&f.consoles.some(q=>q[0]!==a&&[q[2],q[3]].some(p=>(p.x===c.x&&p.y===c.y)||(p.x===d.x&&p.y===d.y))),
           kind==='consoles'&&f.deskLights?.some(lamp=>insideRoom(lamp[0],[a,b,c,d]))&&
-          f.chairs.some(q=>q.some(t=>insideRoom(t,[a,b,{x:2*c.x-b.x,y:2*c.y-b.y},{x:2*d.x-a.x,y:2*d.y-a.y}]))));
+          f.chairs.some(q=>q.some(t=>insideRoom(t,[a,b,{x:2*c.x-b.x,y:2*c.y-b.y},{x:2*d.x-a.x,y:2*d.y-a.y}]))),
+          deskSeats);
       for(const q of bedsides)mesh.bedside({...q,ring:q.ring.map(screen)});
       for(const q of f.serviceVoids??[])mesh.voidFloor(q.map(screen));
       for(const q of f.liningInserts??[])mesh.liningInsert(q.map(screen),cutaway);
