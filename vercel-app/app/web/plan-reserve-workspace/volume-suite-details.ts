@@ -1,3 +1,5 @@
+import {wallGauge} from './volume-jamb-ends';
+import {defaultCeiling,metersAtScale} from './volume-heights';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import type {VolumeLevel} from './volume-geometry';
 
@@ -23,6 +25,8 @@ export function suiteDetails(n:VolumeLevel,{local,P,inside,ink,scale}:Frame){
   const walls=n.guestWallView;
   if(!walls?.length||!n.nightstands?.length||!n.beds?.length||!n.headboardBackings?.length||
     !Number.isFinite(scale)||scale<=0||n.nightstands.length>100||n.nightstands.some(q=>q.length!==4))return n;
+  const breadth=n.metersPerWidth??metersAtScale(n.width,n.printScale);
+  const half=breadth&&breadth>0?wallGauge(defaultCeiling*100/(scale*breadth),0)*.5:1.75;
   const bounds=(q:Point[])=>box(q.map(local));
   const room=(q:Point[])=>inside(bounds(q));
   const line=({a,b}:Wall):Bar=>{
@@ -55,7 +59,7 @@ export function suiteDetails(n:VolumeLevel,{local,P,inside,ink,scale}:Frame){
     if(candidates.length!==1)continue;
     const z=candidates[0],p=local(z.wall.a),r=local(z.wall.b);
     if(abs(p.x-r.x)>6||cuts.some(q=>q.v&&abs(q.k-z.k)<8&&q.b>t.t&&q.a<t.b))continue;
-    const face=(y:number)=>p.x+(y-p.y)*(r.x-p.x)/(r.y-p.y)+dir*(z.wall.widthPct?z.wall.widthPct/scale*.5:1.75);
+    const face=(y:number)=>p.x+(y-p.y)*(r.x-p.x)/(r.y-p.y)+dir*(z.wall.widthPct?z.wall.widthPct/scale*.5:half);
     const gap=[a,b].map(q=>dir*(q.x-face(q.y)));
     if(min(...gap)<-.6||max(...gap)>8||max(...gap)<.2)continue;
     tables[index]=[P(face(a.y),a.y),P(face(b.y),b.y),table[2],table[3]];
