@@ -116,11 +116,101 @@ export function wellAccess(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
     vertical(83,87.5,90,130.6);vertical(38,41.2,124.4,170.2);
     horizontal(-23,-2,166,170);horizontal(19,38,166,170);
     horizontal(41.2,46,168.4,172);horizontal(60.5,83,168.4,172);
-    vertical(-9.4,-5.6,170,173.6);vertical(36,38,170,176);vertical(38,41.2,170.2,172);
+    vertical(-9.4,-5.6,170,173.6);
     const fixed=doors.filter(e=>e!==entry&&e!==room&&e!==bath);
     fixed.push(line(-23,-20.1,-23,-2.2,3.2),line(50,48.55,72.8,48.55,3.1),
       line(1,88.9,25,88.9,2.2),line(30.25,97,30.25,114.3,2.5),
       line(-2,168,19,168,4),line(46,170.2,60.5,170.2,3.6));
+    // Match the two short jambs separately from the dashed axis. The
+    // opening has no swing. Extend only the finish to the threshold.
+    const extra:Partial<VolumeLevel>={};
+    const back=kept.find(e=>near(e.a,-21,162)&&abs(rel(e.b).x+21)<2&&rel(e.b).y>245);
+    const stop=kept.find(same(-7,228,-7,240));
+    const cabinets=level.wardrobes??[];
+    const bank=[174,191,210].map(y=>cabinets.find(q=>q.length===4&&near(q[0],-7,y)&&near(q[2],-18,y+18)));
+    const verified=(runs:number[][])=>runs.every(([x,y,r,s])=>stroke(x,y,r,s,208)>=24);
+    const passage=back&&stop&&bank.every(Boolean)&&new Set(bank).size===3&&
+      box(-25,138,88,242).every(v=>v.x>0&&v.y>0&&v.x<100&&v.y<100)&&
+      !src.some(e=>!remove.has(e)&&e!==back&&e!==stop&&[e.a,e.b].some(t=>{
+        const {x,y}=rel(t);return x> -26&&x< -4&&y>172&&y<240;
+      }))&&
+      verified([[-25,142,-19,142],[-25,163,-19,163],[-25,168,-2,168],[-25,173,-25,230],
+        [-18,191,-5,191],[-18,209,-5,209],[-18,227,-5,227]])&&
+      stroke(-23,145,-23,160,170)<15&&stroke(-15,143,-15,157)<8&&stroke(-7,142,-7,160)<8;
+    if(passage){
+      kept.splice(kept.indexOf(back),1);
+      kept.splice(kept.indexOf(stop),1);
+      vertical(-24.6,-19.1,137.8,142.4);
+      vertical(-24.6,-19.1,162,166);
+      vertical(-24.6,-23,166,170);
+      vertical(-24.6,-20,170,240.7);
+      horizontal(-20,-9.4,170,173.6);
+      horizontal(-20,-5.6,228.8,231.4);
+      vertical(-15.5,-5.6,231.4,240.7);
+      horizontal(-20,-15.5,238.4,240.7);
+      // Preserve the long continuation and its existing glazed endpoint.
+      const last=rel(back.b);
+      kept.push({...back,a:p(last.x,240.7)});
+      extra.wardrobes=cabinets.map(q=>{
+        const i=bank.indexOf(q);
+        if(i<0)return q;
+        const [t,s]=[[173.6,191.2],[191.2,209.6],[209.6,228.8]][i];
+        return [p(-5.6,t),p(-5.6,s),p(-20,s),p(-20,t)];
+      });
+      extra.halls=[...level.halls??[],{a:p(-21.85,142.4),b:p(-21.85,162)}];
+    }
+    // A revision cloud can skew the small WC enclosure and make the
+    // sliding panel look like a full wall. Require the paired wardrobe
+    // fronts, the straight returns, the arc and the window on this sheet.
+    const jambs=[[37,175,37,241],[21,237,86,237],[21,206,21,241],[49,210,44,241],
+      [21,206,49,210],[81,209,81,219],[81,232,81,238],[66,210,81,210],[85,144,85,211]];
+    const bent=jambs.map(([x,y,r,s])=>kept.find(same(x,y,r,s)));
+    const wing=kept.find(e=>near(e.a,78,231)&&abs(rel(e.b).x-78)<2&&rel(e.b).y>260);
+    const gate=fixed.find(same(51,210,66,212)),window=level.openings?.find(same(84,219,84,232));
+    const local=(t:Point)=>{const {x,y}=rel(t);return x>18&&x<89&&y>174&&y<240;};
+    const boundary=footprints.find(q=>q.some(t=>near(t,87,172))&&q.some(t=>near(t,80,240)));
+    const start=boundary?.findIndex(t=>near(t,87,172))??-1;
+    const end=boundary?.reduce((last,t,i)=>near(t,80,240,1.3)?i:last,-1)??-1;
+    const roomClear=passage&&boundary&&start>=0&&end>start+6&&
+      boundary.slice(start,end+1).every(t=>rel(t).x>=77&&rel(t).x<=90&&rel(t).y>=170&&rel(t).y<246)&&
+      gate&&window&&wing&&bent.every(Boolean)&&new Set(bent).size===jambs.length&&
+      ![...doors,...passages,...level.sideAccess??[],...level.suiteAccess??[],...level.openings??[],...level.slidingAccess??[],...level.sliders??[],...level.halls??[]]
+        .some(e=>e!==gate&&e!==window&&(local(e.a)||local(e.b)))&&
+      !src.some(e=>e!==wing&&!bent.includes(e)&&!remove.has(e)&&(local(e.a)||local(e.b)))&&
+      ![...level.beds??[],...cabinets,...level.stairs??[],...level.consoles??[],...fittings.map(f=>f.ring)]
+        .some(q=>q.some(local))&&fittings.length<=314&&cabinets.length<=98&&
+      verified([[38,173,38,182],[38,187,38,201],[21,205,36,205],[21,209,21,237],
+        [36,208,36,237],[22,223,34,223],[22,238,34,238],[49,211,49,236],
+        [51,210,66,210],[51,212,51,225],[54,237,80,237],[81,210,81,237],
+        [73,220,80,220],[73,228,80,228],[85,173,85,209],[77,241,77,265]])&&
+      arc(51,210,15,0)>18&&arc(72.7,224,3.8,1)>18&&arc(72.7,224,3.8,2)>18;
+    if(roomClear){
+      for(const e of [...bent,wing])if(e)kept.splice(kept.indexOf(e),1);
+      kept.push({...wing,a:p(rel(wing.b).x,240.5)});
+      const boundaryExit=rel(wing.b).x+(wing.widthPct??0)*w/(200*Math.sqrt(k));
+      footprints[footprints.indexOf(boundary)]=[...boundary.slice(0,start),p(87.5,172),
+        p(87.5,238.5),p(boundaryExit,238.5),...boundary.slice(end+1)];
+      // Preserve the casement and its reveal. The two sides of the
+      // partition turn independently at the pocket and at the WC.
+      vertical(83,87.5,143.6,172);vertical(82.2,87.5,172,212);
+      vertical(81,87.5,212,217.4);vertical(81,87.5,230.4,238.5);
+      extra.openings=level.openings!.map(e=>e===window?{...e,a:p(84.25,217.4),b:p(84.25,230.4),casement:true}:e);
+      fixed[fixed.indexOf(gate)]=line(50.9,210.7,66,210.7,2.8);
+      horizontal(66,82.2,209.3,212.1);horizontal(40.9,50.9,209.3,212.1);
+      vertical(47.2,50,212.1,227);vertical(37.4,50,227,235.6);
+      horizontal(37.4,81,235.6,238.5);horizontal(35.2,boundaryExit,238.5,240.5);
+      horizontal(20.4,35.2,237.4,240.5);
+      horizontal(20.4,35.2,205,207.8);vertical(35.2,40.9,205,209.3);
+      vertical(35.2,37.4,209.3,238.5);vertical(37.4,40.9,209.3,215.1);
+      // Extend the short head above the sliding leaf, not the wall
+      // across the clear opening.
+      vertical(35.2,38,170,170.2);vertical(35.2,41.2,170.2,183);
+      extra.slidingAccess=[...level.slidingAccess??[],{a:p(37.8,183),b:p(37.8,205)}];
+      const wardrobe=(t:number,s:number)=>[p(21.3,s),p(21.3,t),p(35.2,t),p(35.2,s)];
+      extra.wardrobes=[...extra.wardrobes!,wardrobe(207.8,222.6),wardrobe(222.6,237.4)];
+    }else{
+      vertical(36,38,170,176);vertical(38,41.2,170.2,172);
+    }
     const double=[97,103,109].every(y=>stroke(75,y,82,y,224)>23)&&stroke(75,97,75,109,225)>24;
     const shower=stroke(69,157,69,161,220)>19&&stroke(68,159,71,159,220)>20&&
       stroke(69,167,76,167,229)>18&&tone(70,154)>225;
@@ -139,21 +229,26 @@ export function wellAccess(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
       if(!start||!end||!near(start,87.5,94,4)||!near(end,87.5,41,4))return run;
       return {...run,exterior:{...e,bridge:[start,q[1],q[2],end]}};
     });
-    return {...level,structuralWalls:kept,footprints,stairRuns,doors:fixed,passages:passages.filter(e=>e!==side),
+    const twins=roomClear&&verified([[72,176,72,187],[72,194,72,206],[72,188,78,188],[72,194,78,194]]);
+    const bowl=box(68.9,220.2,81,227.9),basins=box(69.3,172.6,82.2,209.3);
+    return {...level,...extra,structuralWalls:kept,footprints,stairRuns,doors:fixed,passages:passages.filter(e=>e!==side),
       walkways:[...level.walkways??[],box(-5.6,50.1,87.5,87.8)],
       consoles:[...level.consoles??[],[p(-9.4,1.1),p(-9.4,60.9),p(-24.4,60.9),p(-24.4,1.1)],
         [p(-12.5,76.8),p(-12.5,116.8),p(-27,116.8),p(-27,76.8)]],
       serviceVoids:[...level.serviceVoids??[],box(-22,63.5,-9.4,74.5),box(-21,127.6,-9.4,135),
-        box(31.5,90,40.5,94.5),box(31.5,124.4,38,166)],
+        box(31.5,90,40.5,94.5),box(31.5,124.4,38,166),...(roomClear?[box(37.4,215.1,47.2,227)]:[])],
       utilityInsets:[...level.utilityInsets??[],box(-17,-46.8,44,-5.59),box(-24.6,-20,-5.59,-2.2),
-        box(48,-46.8,83,-5.59),box(50,-5.59,83,50.1),box(-5.6,90,29,166)],
-      livingInsets:[...level.livingInsets??[],box(-32,-21,-24.6,163),box(-24.6,137.8,-5.6,162)],
-      bathInsets:[...level.bathInsets??[],box(31.5,97,43,114.3),box(43,90,83,120.4),box(41.2,126,83,168.4)],
+        box(48,-46.8,83,-5.59),box(50,-5.59,83,50.1),box(-5.6,90,29,166),...passage?[box(-24.6,137.8,-5.6,166)]:[]],
+      livingInsets:[...level.livingInsets??[],box(-32,-21,-24.6,passage?242:163),...passage?[]:[box(-24.6,137.8,-5.6,162)]],
+      bathInsets:[...level.bathInsets??[],box(31.5,97,43,114.3),box(43,90,83,120.4),box(41.2,126,83,168.4),
+        ...roomClear?[box(40.9,172.6,82.2,209.3),box(37.8,183,40.9,205),box(50,212.1,81,235.6)]:[]],
       fittings:[...fittings,{kind:'wcBowl',room:'',ring:[wc[2],wc[3],wc[0],wc[1]]},
         {kind:double?'vanityDouble':'vanitySingle',room:'',ring:[vanity[1],vanity[2],vanity[3],vanity[0]]},
         {kind:'bathTub',room:'',ring:box(41.2,126,82.8,148)},
         ...shower?[{kind:'shower' as const,room:'',ring:[p(76,168.4),p(66,168.4),p(66,150),p(76,150)],
-          showerFloor:box(41.2,148,82.8,168.4)}]:[]]};
+          showerFloor:box(41.2,148,82.8,168.4)}]:[],
+        ...roomClear?[{kind:'wcBowl' as const,room:'',ring:[bowl[1],bowl[2],bowl[3],bowl[0]]}]:[],
+        ...twins?[{kind:'vanityDouble' as const,room:'',ring:[basins[1],basins[2],basins[3],basins[0]]}]:[]]};
   }
   return level;
 }

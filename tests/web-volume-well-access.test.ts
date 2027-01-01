@@ -78,3 +78,69 @@ describe('Printed lift landing and washroom',()=>{
     }
   });
 });
+
+function adjacent(missing='',angle=0){
+  const scene=sample('',angle),{level,p,sheet}=scene;
+  const ink=(x:number,y:number)=>{
+    const t=p(x,y);
+    sheet.pixels[Math.floor(t.y*7)*800+Math.floor(t.x*8)]=0xff000000;
+  };
+  for(const [x,y,r,s] of [[-25,142,-19,142],[-25,163,-19,163],[-25,168,-2,168],[-25,173,-25,230],
+    [-18,191,-5,191],[-18,209,-5,209],[-18,227,-5,227],[38,173,38,182],[38,187,38,201],
+    [21,205,36,205],[21,209,21,237],[36,208,36,237],[22,223,34,223],[22,238,34,238],
+    [49,211,49,236],[51,210,66,210],[51,212,51,225],[54,237,80,237],[81,210,81,237],
+    [73,220,80,220],[73,228,80,228],[85,173,85,209],[77,241,77,265],
+    [72,176,72,187],[72,194,72,206],[72,188,78,188],[72,194,78,194]]){
+    if(missing==='jamb'&&y===142||missing==='sink'&&y===188)continue;
+    for(let i=0;i<=300;i++)ink(x+(r-x)*i/300,y+(s-y)*i/300);
+  }
+  for(const [x,y,r,q] of [[51,210,15,0],[72.7,224,3.8,1],[72.7,224,3.8,2]]){
+    if(missing==='swing'&&y===210)continue;
+    for(let i=0;i<=180;i++){
+      const t=(q+i/180)*Math.PI/2;ink(x+r*Math.cos(t),y+r*Math.sin(t));
+    }
+  }
+  if(missing==='blocked')for(let i=142;i<=162;i++)ink(-23,i);
+  for(const [x,y,r,s] of [[-21,162,-21,310],[-7,228,-7,240],[37,175,37,241],[21,237,86,237],
+    [21,206,21,241],[49,210,44,241],[21,206,49,210],[81,209,81,219],[81,232,81,238],
+    [66,210,81,210],[78,231,78,310]])level.structuralWalls!.push({a:p(x,y),b:p(r,s)});
+  level.wardrobes=[174,191,210].map(y=>[p(-7,y),p(-7,y+18),p(-18,y+18),p(-18,y)]);
+  level.doors!.push({a:p(51,210),b:p(66,212)});
+  level.openings!.push({a:p(84,219),b:p(84,232)});
+  level.footprints![0].splice(12,1,...[[85,212],[83,215],[83,217],[88,217],[88,231],
+    [85,232],[85,238],[80,240],[80,310]].map(([x,y])=>p(x,y)));
+  if(missing==='other')level.structuralWalls!.push({a:p(55,180),b:p(55,201)});
+  return scene;
+}
+
+describe('Vestibule, dressing and adjacent WC',()=>{
+  for(const angle of [0,.38])it('preserves both openings and squares the enclosure at '+angle,()=>{
+    const {sheet,level,p}=adjacent('',angle),snapshot=JSON.stringify(level);
+    const out=wellAccess(sheet,level);
+    expect(out.halls?.[0].a.y).toBeCloseTo(p(-21.85,142.4).y,6);
+    expect(out.halls?.[0].b.y).toBeCloseTo(p(-21.85,162).y,6);
+    expect(out.slidingAccess?.[0].a.y).toBeCloseTo(p(37.8,183).y,6);
+    expect(out.wardrobes).toHaveLength(5);
+    expect(out.doors![0].a.y).toBeCloseTo(p(50.9,210.7).y,6);
+    expect(out.doors![0].b.y).toBeCloseTo(p(66,210.7).y,6);
+    expect(out.openings![1].casement).toBe(true);
+    expect(insideRoom(p(86,220),out.footprints![0])).toBe(true);
+    expect(insideRoom(p(86,242),out.footprints![0])).toBe(false);
+    expect(out.fittings?.slice(-2).map(f=>f.kind)).toEqual(['wcBowl','vanityDouble']);
+    expect(prepareVolumes([out],out.id)[0].fittings).toHaveLength(7);
+    expect(JSON.stringify(level)).toBe(snapshot);
+    expect(wellAccess(sheet,out)).toBe(out);
+  });
+  for(const reason of ['jamb','blocked','swing','other'])it('respects conflicting detail '+reason,()=>{
+    const {sheet,level}=adjacent(reason),out=wellAccess(sheet,level);
+    expect(out.slidingAccess).toBeUndefined();
+    expect(out.halls?.length??0).toBe(['jamb','blocked'].includes(reason)?0:1);
+    expect(out.wardrobes).toHaveLength(3);
+    expect(out.openings).toBe(level.openings);
+    expect(out.doors).toContain(level.doors!.at(-1));
+  });
+  it('requires both basins independently of the adjacent enclosure',()=>{
+    const {sheet,level}=adjacent('sink');
+    expect(wellAccess(sheet,level).fittings?.at(-1)?.kind).toBe('wcBowl');
+  });
+});
