@@ -68,3 +68,38 @@ describe('Detached suites',()=>{
     expect(guestLandings(space,n)).toBe(n);
   });
 });
+
+describe('Suite traces',()=>{
+  function suite(){
+    const a=example(),{n,rect,line}=a;
+    n.toilets!.push(rect(191,31,208,48));n.wardrobes!.push(rect(31,82,55,147));
+    n.structuralWalls!.push(line(12,150,90,150),line(90,150,104,150),
+      line(118,150,150,150),line(118,150,118,162),line(118,186,118,310));
+    n.doors!.push(line(118,162,118,186));
+    return a;
+  }
+  it('keeps printed square piers but rejects open hatching and blank returns',()=>{
+    const {n,sheet}=suite(),{pixels,width}=sheet;
+    const square=(x:number,open:boolean)=>{
+      for(let i=-6;i<=6;i++)for(let j=-6;j<=6;j++)
+        pixels[(415+i)*width+x+j]=open&&j===6?0xffffffff:Math.max(Math.abs(i),Math.abs(j))===6?0xff000000:0xff808080;
+    };
+    square(428,false);square(468,true);
+    const out=pavilionRooms(sheet,n);
+    expect(out.posts).toHaveLength(1);
+    expect(out.posts![0].square).toBe(true);
+    expect(out.guestWallView).toHaveLength(n.structuralWalls!.length);
+  });
+  it('uses the printed offset even with an inferred jamb, without closing the adjacent door',()=>{
+    const {n,sheet}=suite();
+    for(let i=0;i<=10;i++)for(let d=-1;d<=1;d++){
+      sheet.pixels[(450+i)*sheet.width+503+d]=0xff000000;
+      for(let j=0;j<=15;j++)sheet.pixels[(460+d)*sheet.width+503+j]=0xff000000;
+    }
+    const a=pavilionRooms(sheet,n);
+    expect(a.guestWallView).toHaveLength(n.structuralWalls!.length+2);
+    expect(a.doors).toBe(n.doors);
+    n.doors!.pop();
+    expect(pavilionRooms(sheet,n).guestWallView).toHaveLength(a.guestWallView!.length);
+  });
+});

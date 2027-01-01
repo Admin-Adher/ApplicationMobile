@@ -78,6 +78,7 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
     if(set&&(set.length>100||set.some(q=>q.length!==4||!q.every(valid))))return n;
   const wingFloors:NonNullable<VolumeLevel['wingFloors']>=[];
   const edits=new Map<Wall,Wall>(),extra:Wall[]=[],pads=new Map<Point[],Point[][]>();
+  const posts=[...n.posts??[]];
   const stairs=n.stairs?.slice(),runs=n.stairRuns?.slice();
   const aspect=n.height/n.width;
   for(const outline of rings){
@@ -133,13 +134,60 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
       for(let j=0;j<20;j++)if([-2,-1,0,1,2].some(x=>ink(gap.k+x,gap.b+j*(end.k-gap.b)/20)))hits++;
       if(hits>=16)add.push({...gap,a:gap.b,b:end.k});
     }
+    // A wide suite can have an inner face behind the bed and a line
+    // of square piers aligned to the page rather than the suite.
+    const suite=seeds(n.toilets,'bath').length>1&&storage.length>=2&&dry.length===1;
+    let back=0;
+    const transverse=axes.find(z=>!z.v&&z.a>8&&z.a<19&&z.k<dry[0].t&&z.k>h*.38&&z.b-z.a>38);
+    if(suite&&transverse&&dry[0].l<25){
+      const cross=transverse,cap=axes.find(z=>!z.v&&z.a<4&&z.b>cross.a&&z.k<cross.k-45&&z.k>h*.13);
+      if(cap&&!axes.some(z=>z.v&&abs(z.k-cross.a)<5&&z.b-z.a>70)&&
+        !cuts.some(z=>z.v&&abs(z.k-cross.a)<6&&z.a<h&&z.b>cap.k)){
+        const axis=cross.a,end=h-16;
+        const support=(l:number,t:number,r:number,b:number)=>{
+          let hits=0;
+          for(let j=0;j<32;j++){
+            const x=l+(r-l)*(j+.5)/32,y=t+(b-t)*(j+.5)/32;
+            if([-3,-2,-1,0,1,2,3].some(d=>l===r?ink(x+d,y):ink(x,y+d)))hits++;
+          }
+          return hits;
+        };
+        if(support(axis,cap.k,axis,cross.k)>=26&&support(axis,cross.k,axis,end)>=26&&support(0,end,axis,end)>=26){
+          add.push({v:true,k:axis,a:cap.k,b:end},{v:false,k:end,a:0,b:axis});
+          back=axis;
+        }
+      }
+    }
+    const piers=suite?suitePiers(sheet,outline,scale,local,h,inside):[];
+    if(suite&&piers.length){
+      // A paired cross-line above a service pier bounds the wet recess.
+      for(const post of piers){
+        const p=box([post.a,post.b]);
+        const l=axes.find(a=>a.v&&p.x-a.k>28&&p.x-a.k<60&&a.a<p.y-30&&a.b>p.y);
+        const r=axes.find(a=>a.v&&a.k-p.x>12&&a.k-p.x<35&&a.a<p.y-30&&a.b>p.y);
+        if(!l||!r||!wet.some(q=>q.x>l.k&&q.x<r.k&&q.b<p.y)||
+          !axes.some(a=>!a.v&&a.k>p.y&&a.k<p.y+17&&a.a<p.x&&a.b>p.x))continue;
+        const y=p.y-7;
+        if(cuts.some(a=>a.v?abs(a.k-p.x)<60&&a.a<y+3&&a.b>y-3:a.a<r.k&&a.b>l.k&&abs(a.k-y)<5))continue;
+        let hits=0;
+        for(let j=1;j<=24;j++){
+          const x=l.k+j*(r.k-l.k)/25;
+          if([-2,-1,0,1,2].some(d=>ink(x,y+d)))hits++;
+        }
+        if(hits>=20&&!axes.some(a=>!a.v&&abs(a.k-y)<4&&a.a<p.x&&a.b>p.x))
+          add.push({v:false,k:y,a:l.k,b:r.k});
+      }
+    }
     for(const a of axes){
       // A wall that crosses the outside edge must finish at the perimeter.
-      if(a.v&&a.a< -3&&a.a> -10&&axes.some(z=>!z.v&&abs(z.k)<1&&z.a<a.k&&z.b>a.k))a.a=0;
+      if(a.v&&a.a< -3&&a.a> -14&&axes.some(z=>!z.v&&abs(z.k)<1&&z.a<a.k&&z.b>a.k))a.a=0;
       // Preserve the recess in the partition beside a bathroom door.
-      if(!a.v||a.b-a.a<8||a.b-a.a>17||!cuts.some(z=>z.v&&abs(z.k-a.k)<2&&abs(z.a-a.b)<2))continue;
-      const left=axes.find(z=>!z.v&&abs(z.k-a.a)<3&&a.k-z.b>10&&a.k-z.b<18);
-      if(!left||!axes.some(z=>!z.v&&abs(z.k-a.a)<3&&abs(z.a-a.k)<3))continue;
+      if(!a.v||a.b-a.a<6||a.b-a.a>19)continue;
+      const jamb=cuts.some(z=>z.v&&abs(z.k-a.k)<3&&abs(z.a-a.b)<3);
+      const opposite=suite&&axes.some(z=>z.v&&abs(z.k-a.k)<3&&z.a-a.b>16&&z.a-a.b<34&&z.b-z.a>65);
+      if(!jamb&&!opposite)continue;
+      const left=axes.find(z=>!z.v&&abs(z.k-a.a)<5&&a.k-z.b>8&&a.k-z.b<21);
+      if(!left||!axes.some(z=>!z.v&&abs(z.k-a.a)<5&&abs(z.a-a.k)<5))continue;
       const x=left.b-1,y=a.b-2;
       if(cuts.some(z=>!z.v&&z.k>=left.k-2&&z.k<=y+2&&z.b>x&&z.a<a.k))continue;
       const printed=(p:number,q:number)=>[-2,-1,0,1,2].some(d=>ink(p+d,q)||ink(p,q+d));
@@ -148,11 +196,12 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
         if(printed(x,left.k+(y-left.k)*j/11))hits++;
         if(printed(x+(a.k-x)*j/11,y))hits++;
       }
-      if(hits>=17)add.push({v:true,k:x,a:left.k,b:y},{v:false,k:y,a:x,b:a.k});
+      if(hits>=17||(suite&&hits>=11&&dry[0].x<a.k&&(opposite||piers.length>=3)))add.push({v:true,k:x,a:left.k,b:y},{v:false,k:y,a:x,b:a.k});
     }
     const patches=panels(w,h,[...axes,...cuts,...add],[...dry,...wet,...storage,...seeds(n.toilets,'bath'),...seeds(n.basins,'bath')],rect);
     if(!patches.length||patches.length>119)continue;
     patches.push({points:[deck[0],deck[3],deck[2],deck[1]],finish:'terrace',localGrid:true,printed:true});
+    for(const post of piers)if(!posts.some(t=>hypot(post.a.x-t.a.x,(post.a.y-t.a.y)*aspect)<scale*10))posts.push(post);
     wingFloors.push({outline,patches});
     for(const a of axes){
       const q=box([a.wall.a,a.wall.b]);
@@ -166,7 +215,7 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
       for(const bed of beds.filter(near)){
         const [p,r]=bed,[u,v]=[local(p),local(r)];
         if(abs(u.x-v.x)>2||min(u.y,v.y)<a.t-3||max(u.y,v.y)>a.b+3||u.x<a.l-3||u.x>a.r+3)continue;
-        const edge=box(bed).x>a.x?a.l:a.r;
+        const edge=box(bed).x>a.x?max(a.l,back):a.r;
         if(abs(edge-u.x)>1)parts.push([p,r,P(edge,v.y),P(edge,u.y)]);
       }
       if(parts.length)pads.set(q,parts);
@@ -186,6 +235,41 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
       runs![i]={...run,steps:run.steps-skip};
     });
   }
-  return wingFloors.length?{...n,wingFloors,guestWallView:[...walls.map(a=>edits.get(a)??a),...extra],
+  return wingFloors.length?{...n,wingFloors,posts,guestWallView:[...walls.map(a=>edits.get(a)??a),...extra],
     headboardBackings:n.headboardBackings?.flatMap(q=>pads.get(q)??[q]),stairs,stairRuns:runs}:n;
+}
+
+// A square requires a dark rim on all four sides and an intermediate
+// fill. Dimensions come from the depth of the detached footprint.
+function suitePiers(sheet:SheetPixels,outline:Point[],scale:number,local:(p:Point)=>Point,h:number,inside:(p:Point)=>boolean){
+  const {pixels,width:w,height:d}=sheet;
+  const r=Math.round(6.5*scale*w/100),q=bounds(outline);
+  const out:{a:Point;b:Point;square:true}[]=[];
+  if(r<4||r>8||q.w*w/100*q.h*d/100>200000)return out;
+  const tone=(x:number,y:number)=>{
+    const z=pixels[y*w+x];return ((z&255)+(z>>8&255)+(z>>16&255))/3;
+  };
+  const page=(x:number,y:number)=>({x:(x+.5)*100/w,y:(y+.5)*100/d});
+  for(let y=max(r+2,Math.floor(q.t*d/100));y<=min(d-r-3,q.b*d/100);y++)
+    for(let x=max(r+2,Math.floor(q.l*w/100));x<=min(w-r-3,q.r*w/100);x++){
+      if(tone(x,y)>160||tone(x+2,y+2)>169||tone(x-2,y-2)>169)continue;
+      const p=local(page(x,y));
+      if(!inside(p)||p.y>=h-6||out.some(z=>abs(z.a.x*w/100+r-x)<r*2&&abs(z.a.y*d/100-y)<r*2))continue;
+      let solid=0,light=0,rim=0;
+      for(let i=2-r;i<=r-2;i++)for(let j=2-r;j<=r-2;j++){
+        const c=tone(x+i,y+j);if(c>=85&&c<=157)solid++;if(c>175)light++;
+      }
+      if(light>1||solid<(2*r-3)**2*.54)continue;
+      for(const dir of [-1,1]){
+        let a=0,b=0;
+        for(let j=2-r;j<=r-2;j++){
+          if(min(tone(x+j,y+dir*r),tone(x+j,y+dir*(r-1)))<90)a++;
+          if(min(tone(x+dir*r,y+j),tone(x+dir*(r-1),y+j))<90)b++;
+        }
+        if(min(a,b)>=(2*r-3)*.65)rim++;
+      }
+      if(rim===2)out.push({a:page(x-r,y),b:page(x+r,y),square:true});
+      if(out.length>20)return [];
+    }
+  return out;
 }
