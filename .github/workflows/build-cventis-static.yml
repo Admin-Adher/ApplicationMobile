@@ -1,0 +1,38 @@
+name: Build Cventis browser assets
+on:
+  push:
+    branches: ['build/cventis-static-d0dd236e']
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d0dd236eab582cd38a25b09492903b2bfd048fd0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install from lockfiles
+        run: npm ci && npm ci --prefix vercel-app
+      - name: Build tested web revision
+        working-directory: vercel-app
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          npm run build
+          test -s .next/server/app/web.html
+          mkdir -p ../browser
+          cp .next/server/app/web.html ../browser/web.html
+          cp -r .next/static ../browser/static
+          find ../browser/static -name '*.map' -delete
+          du -sh ../browser/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cventis-browser-d0dd236e
+          path: browser/
+          retention-days: 1
+          if-no-files-found: error
