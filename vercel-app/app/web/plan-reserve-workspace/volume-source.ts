@@ -1,3 +1,6 @@
+import {stairEvidence} from './volume-stair-evidence';
+import {linkReturns} from './volume-link-returns';
+import {turnFlight} from './volume-turn-flight';
 import {paperOverlay,planCaption} from './volume-paper-overlay';
 import {slabDimensions} from './volume-slab-dimensions';
 import {wingReturns} from './volume-wing-returns';
@@ -201,13 +204,13 @@ export function combineLevels(base: SheetGeometry, extra?: SheetGeometry): Volum
     // controls for both drawings. Keep the two original levels immutable.
     const [below,above]=a<b?[base,extra]:[extra,base];
     const aligned=detailRegistration(below,above);
-    return aligned?[below.level,aligned]:current;
+    return aligned?linkReturns(below.level,aligned):current;
   }
   const next = {...extra.level,offset};
   const [lower,upper]=a<b ? [base.level,next] : [next,base.level];
   const matched=corroboratedCover(lower,upper);
   const aligned=roofReturns(lower,supportedRoofs(lower,upper));
-  return [lower, pairStairRuns(lower, matched || !aligned.cover ? aligned : {...aligned,cover:undefined})];
+  return linkReturns(lower,pairStairRuns(lower,matched||!aligned.cover?aligned:{...aligned,cover:undefined}));
 }
 
 export async function volumeCandidates(analysis:PlanAnalysis,memory:PlanMemory,lang:Lang){
@@ -425,7 +428,7 @@ export async function sheetGeometry(
       const left=landingEdge(pixels,edged,analysis.lines);
       const landings=outsideLanding(pixels,left,analysis.lines);
       const sides=wingReturns(pixels,slabDimensions(pixels,landings));
-      return terraceFronts(pixels,sides);
+      return stairEvidence(pixels,turnFlight(pixels,terraceFronts(pixels,sides),analysis.lines),analysis.lines);
     };
     level={...finish(result.level,watch),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first

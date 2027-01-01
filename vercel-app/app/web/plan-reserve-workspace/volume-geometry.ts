@@ -20,7 +20,7 @@ export type ExteriorStair = {entry:Point[]; bridge?:Point[]; tail?:Point[]; lowe
 function mapExterior(e:ExteriorStair,fn:(p:Point)=>Point):ExteriorStair{
   return {...e,entry:e.entry.map(fn),bridge:e.bridge?.map(fn),tail:e.tail?.map(fn)};
 }
-export type StairRun = {exterior?:ExteriorStair;steps:number; ascent?:1|-1; arrival?:true; inferred?:true; paired?:true};
+export type StairRun = {fold?:{lower:Point[];steps:number};landing?:Point[];exterior?:ExteriorStair;steps:number; ascent?:1|-1; arrival?:true; inferred?:true; paired?:true};
 type PostTrace=WallTrace & {square?:true};
 export type VolumeLevel = VerticalMeasures & {
   purpose?:SheetPurpose;
@@ -483,7 +483,9 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     }
     stairs.push(r.map(world));
     stairRuns.push(run && Number.isInteger(run.steps) && run.steps>=2 && run.steps<=48
-      ? {...(outside?{exterior:mapExterior(outside,world)}:{}),steps:run.steps,ascent:run.ascent===1 || run.ascent===-1 ? run.ascent : undefined,
+      ? {...(run.fold&&run.landing?.length===4&&run.fold.lower.length===4&&run.fold.lower.every(onSheet)&&
+        Number.isInteger(run.fold.steps)&&run.fold.steps>=2&&run.steps-run.fold.steps>=2
+        ?{fold:{lower:run.fold.lower.map(world),steps:run.fold.steps}}:{}),...(outside?{exterior:mapExterior(outside,world)}:{}),...(run.landing?.length===4&&run.landing.every(onSheet)?{landing:run.landing.map(world)}:{}),steps:run.steps,ascent:run.ascent===1 || run.ascent===-1 ? run.ascent : undefined,
         ...(run.arrival===true?{arrival:true as const}:{}),
         ...(run.arrival===true && run.paired===true?{paired:true as const}:{}),
         ...(run.inferred===true?{inferred:true as const}:{})} : undefined);
@@ -737,7 +739,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const posts=mapLines(floor.posts),rails=mapLines(floor.rails),sliders=mapLines(floor.sliders);
     const cover=floor.cover?{outer:floor.cover.outer.map(project),inner:floor.cover.inner.map(project)}:undefined;
     const stairs=floor.stairs.map(r=>r.map(project));
-    const stairRuns=floor.stairRuns.map(run=>run?.exterior?{...run,exterior:mapExterior(run.exterior,project)}:run);
+    const stairRuns=floor.stairRuns.map(run=>run?.landing?{...run,...(run.fold?{fold:{...run.fold,lower:run.fold.lower.map(project)}}:{}),landing:run.landing.map(project)}:run?.exterior?{...run,exterior:mapExterior(run.exterior,project)}:run);
     const wetZones=floor.wetZones?.map(q=>q.map(project));
     const bedsideShelves=floor.bedsideShelves?.map(q=>q.map(project));
     const nightstands=(floor.nightstands??[]).map(r=>r.map(project)),consoles=(floor.consoles??[]).map(r=>r.map(project)),
