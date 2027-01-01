@@ -118,4 +118,19 @@ describe('Paired guest bays',()=>{
     n.doors.pop();
     expect(guestRow(sheet,n,true).structuralWalls!.slice(-2)).toEqual(n.structuralWalls!.slice(-2));
   });
+  it('paints from the dry face even when both vestibules register at the wet edge',()=>{
+    const {sheet,n,line}=fixture();
+    n.structuralWalls!.push(line(252,335,252,402),line(388,335,388,402),
+      line(252,390,320,390),line(320,390,388,390),line(252,402,388,402));
+    const {box}=rowSpace(sheet);
+    const out=guestRow(sheet,n,true);
+    expect(out.guestFloors!.map(t=>box(t.ring).t)).toEqual([402,402]);
+    expect(out.halls).toBe(n.halls);
+    expect(out.rooms).toBe(n.rooms);
+    n.halls=[line(222,402,252,402),line(388,402,418,402)];
+    expect(guestRow(sheet,n,true).guestFloors).toEqual(out.guestFloors);
+    n.structuralWalls!.pop();
+    n.halls=[line(222,390,252,390),line(388,390,418,390)];
+    expect(guestRow(sheet,n,true).guestFloors!.map(t=>box(t.ring).t)).toEqual([390,390]);
+  });
 });
