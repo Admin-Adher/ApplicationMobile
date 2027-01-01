@@ -166,6 +166,7 @@ export function alignedJunctions(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
       }
       const extras:Bar[]=[];
       const rim=Y(outer.b)-y0,far=-len-x0;
+      let capped=false;
       // A rail crossing a terrace is not proof of a side wall. Extend
       // only an existing return with a continuous printed stroke.
       for(const s of aw.filter(t=>vertical(t)&&t.b>end-5&&t.b<rim-3&&t.t>roomBottom+10&&
@@ -176,6 +177,27 @@ export function alignedJunctions(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
         const corner=aw.find(q=>horizontal(q)&&q.l<=at+2&&q.r>=at-2&&q.t>s.t&&q.t<s.t+depth*.6);
         const join=corner?mid(corner.t,corner.b):s.t;
         put(s.s,at,join,at,rim,(s.s.widthPct??.16)*20);
+        // A recessed slider can have two parallel returns beyond its
+        // jamb. Follow the outer stroke only if a printed transverse cap
+        // joins it to the inner one. Never span a real lateral opening.
+        if(!capped&&at>left&&abs(join-end)<3&&external-at>4&&external-at<depth&&rim-end>8){
+          const jamb=aw.find(t=>t.b-t.t<2&&abs(t.t-end)<2&&abs(t.l-base.r)<2&&abs(t.r-ax)<3);
+          const clear=!access.some(q=>{
+            const h=span(q);
+            return h.b>end+2&&h.t<rim+1&&h.r>at-1&&h.l<external+1;
+          });
+          const parallel=offsets.filter(z=>z>at+2&&z<=external+.1&&support(z,end+3,z,rim-3)>38);
+          const cap=[-1,-.5,0,.5,1].some(off=>support(at,rim+off,external,rim+off)>36);
+          if(jamb&&clear&&cap&&parallel.length&&max(...parallel)>external-1&&
+            min(...parallel)<external-1.6&&!aw.some(t=>vertical(t)&&t.t>end-1&&t.b>=rim-1&&abs(t.r-external)<4)){
+            const thickness=min(gauge,max(1.6,external-min(...parallel)));
+            const outside=external-thickness/2;
+            put(jamb.s,base.r,end,external,end,base.s.widthPct?base.s.widthPct*20:3);
+            put(s.s,at,end,at,rim,min(gauge,max(1.6,abs(base.r-at)*2)));
+            extras.push(line(outside,end,outside,rim,thickness),line(at,rim,external,rim,2));
+            capped=true;
+          }
+        }
         const innerEdge=at<left?far:-x0;
         if(abs(innerEdge-at)>4&&support(innerEdge-1,s.t+2,innerEdge-1,rim)>30)
           extras.push(line(innerEdge,join,innerEdge,rim,1.8),line(at,rim,innerEdge,rim,2));
@@ -235,7 +257,7 @@ export function alignedJunctions(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
         // Straighten only the short raster excursions outside the
         // supported face, keeping the bridge and all inner rings.
         if(ring.length<12||!ring.some(q=>x(q)>external+10&&y(q)>b.at&&y(q)<c.at)||!ring.some(q=>x(q)<left&&x(q)>far&&y(q)>end))return ring;
-        const aligned=ring.map(q=>x(q)>ax&&x(q)<external+5&&y(q)>start&&y(q)<rim&&
+        const aligned=ring.map(q=>x(q)>ax&&x(q)<external+5&&y(q)>start&&y(q)<rim+(capped?4:0)&&
           (y(q)<b.at||y(q)>c.at)?p(external,y(q)):q);
         return aligned.filter((q,i)=>[q,aligned[(i+1)%ring.length],aligned[(i+ring.length-1)%ring.length]].some(v=>abs(x(v)-external)>.001));
       });

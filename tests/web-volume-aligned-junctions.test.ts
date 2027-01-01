@@ -63,6 +63,19 @@ describe('Local wall axes near an access bridge',()=>{
     fill(-3,141,10,154,0xff0000ee);
     expect(alignedJunctions(sheet,level)).toBe(level);
   });
+  it('follows a double return only up to the printed transverse cap',()=>{
+    const {sheet,level,bar,fill}=drawing();
+    level.structuralWalls!.push(bar(-4,205,3,205),bar(-6,205,-6,243));
+    fill(-7,205,-5,260);
+    fill(2,205,6,260);
+    const open=alignedJunctions(sheet,level);
+    fill(-7,257,6,259);
+    const closed=alignedJunctions(sheet,level);
+    expect(closed.structuralWalls!.length).toBe(open.structuralWalls!.length+2);
+    expect(closed.structuralWalls!.at(-2)!.b.y).toBeCloseTo(bar(0,0,0,258).b.y);
+    const blocked=alignedJunctions(sheet,{...level,openings:[...level.openings!,bar(4,225,4,236)]});
+    expect(blocked.structuralWalls).toHaveLength(open.structuralWalls!.length);
+  });
   it('leaves a separate floor and unmatched wet rooms alone',()=>{
     const {sheet,level}=drawing();
     for(const input of [{...level,rails:[]},{...level,fittings:level.fittings!.slice(0,1)},
