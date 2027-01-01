@@ -1,3 +1,4 @@
+import {deluxeDetails} from './volume-deluxe-details';
 import {suiteDetails} from './volume-suite-details';
 import type {SheetPixels} from '../../../../lib/copilot/plan-extract-raster';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
@@ -21,7 +22,7 @@ type Rect=(l:number,t:number,r:number,b:number)=>Point[];
 type Seed={x:number;y:number;finish:Finish};
 
 // Doors partition the material grid only. They are never added to the mesh.
-function panels(w:number,h:number,bars:Bar[],seeds:Seed[],rect:Rect){
+function panels(w:number,h:number,bars:Bar[],seeds:Seed[],rect:Rect,checkReturns:boolean){
   const axes=(v:boolean,end:number)=>{
     const a=[0];
     for(const k of bars.filter(s=>s.v===v).map(s=>s.k).sort((a,b)=>a-b))
@@ -35,12 +36,10 @@ function panels(w:number,h:number,bars:Bar[],seeds:Seed[],rect:Rect){
   for(let i=0;i<cells.length;i++){
     if(cells[i])continue;
     const queue=[i];cells[i]='void';
-    let l=w,t=h,r=0,b=0;
     const use=new Set<Finish>();
     const add=(j:number)=>{if(!cells[j]){cells[j]='void';queue.push(j);}};
     for(let n=0;n<queue.length;n++){
       const j=queue[n],u=j%cols,v=Math.floor(j/cols),cx=(x[u]+x[u+1])/2,cy=(y[v]+y[v+1])/2;
-      l=min(l,x[u]);r=max(r,x[u+1]);t=min(t,y[v]);b=max(b,y[v+1]);
       for(const s of seeds)if(s.x>=x[u]&&s.x<x[u+1]&&s.y>=y[v]&&s.y<y[v+1])use.add(s.finish);
       if(u&&!closed(true,x[u],cy))add(j-1);
       if(u+1<cols&&!closed(true,x[u+1],cy))add(j+1);
@@ -48,9 +47,34 @@ function panels(w:number,h:number,bars:Bar[],seeds:Seed[],rect:Rect){
       if(v+1<rows&&!closed(false,y[v+1],cx))add(j+cols);
     }
     if(use.has('bath')&&use.has('bedroom'))return [];
+    // A hollow L-shaped lining can have a large bounding box. Check
+    // the connected cells for usable space, excluding the narrow strip
+    // outside a long side wall. Do not mask seeded floor finishes.
+    const hidden=new Set<number>();
+    let usable=false;
+    if(!use.size){
+      const size=checkReturns&&queue.some(j=>j%cols===0||j%cols===cols-1)?25:20;
+      const us=queue.map(j=>j%cols),vs=queue.map(j=>Math.floor(j/cols));
+      if(!checkReturns)usable=x[max(...us)+1]-x[min(...us)]>20&&y[max(...vs)+1]-y[min(...vs)]>20;
+      const region=new Set(queue);
+      for(const j of queue){
+        const u=j%cols,v=Math.floor(j/cols),mid=(y[v]+y[v+1])/2;
+        if(checkReturns&&bars.some(s=>s.v&&s.b-s.a>36&&mid>=s.a&&mid<=s.b&&
+          ((s.k>7&&s.k<20&&x[u+1]<=s.k+1)||(s.k>w-20&&s.k<w-7&&x[u]>=s.k-1))))hidden.add(j);
+      }
+      for(const j of queue){
+        const u=j%cols,v=Math.floor(j/cols);
+        if(hidden.has(j)||x[u]+size>w||y[v]+size>h)continue;
+        let clear=true;
+        for(let r=v;r<rows&&y[r]<y[v]+size&&clear;r++)for(let c=u;c<cols&&x[c]<x[u]+size;c++){
+          if(!region.has(r*cols+c)||hidden.has(r*cols+c)){clear=false;break;}
+        }
+        if(clear){usable=true;break;}
+      }
+    }
     const finish=use.has('bath')?'bath':use.has('bedroom')?'bedroom':use.has('closet')?'closet':
-      min(r-l,b-t)>20?'living':'void';
-    for(const j of queue)cells[j]=finish;
+      usable?'living':'void';
+    for(const j of queue)cells[j]=hidden.has(j)?'void':finish;
   }
   const spans:{l:number;t:number;r:number;b:number;finish:Finish}[]=[];
   for(let v=0;v<rows;v++)for(let u=0;u<cols;){
@@ -75,9 +99,9 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
   const access=[...n.doors??[],...n.passages??[],...n.suiteAccess??[],...n.slidingAccess??[],...sliders,...n.openings??[]];
   const lines=[...walls,...access];
   if(lines.length>800||lines.some(s=>!valid(s.a)||!valid(s.b)))return n;
-  for(const set of [rings,decks,beds,baths,wardrobes,n.basins,n.toilets,n.headboardBackings,n.stairs])
+  for(const set of [rings,decks,beds,baths,wardrobes,n.basins,n.toilets,n.headboardBackings,n.stairs,n.nightstands,n.consoles,n.sofas,n.rugs])
     if(set&&(set.length>100||set.some(q=>q.length!==4||!q.every(valid))))return n;
-  const frames:Parameters<typeof suiteDetails>[1][]=[];
+  const frames:(Parameters<typeof suiteDetails>[1]&Parameters<typeof deluxeDetails>[1])[]=[];
   const wingFloors:NonNullable<VolumeLevel['wingFloors']>=[];
   const edits=new Map<Wall,Wall>(),extra:Wall[]=[],pads=new Map<Point[],Point[][]>();
   const posts=[...n.posts??[]];
@@ -160,7 +184,7 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
         }
       }
     }
-    const piers=suite?suitePiers(sheet,outline,scale,local,h,inside):[];
+    const piers=suitePiers(sheet,outline,scale,local,h,inside);
     if(suite&&piers.length){
       // A paired cross-line above a service pier bounds the wet recess.
       for(const post of piers){
@@ -228,11 +252,75 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
       else add.push({v:true,k,a:right.k,b:end});
       add.push({v:true,k:x,a:left.k,b:end},{v:false,k:end,a:x,b:k});
     }
-    const patches=panels(w,h,[...axes,...cuts,...add],[...dry,...wet,...storage,...seeds(n.toilets,'bath'),...seeds(n.basins,'bath')],rect);
+    // In a standard room the lining often stops at the near edge of a
+    // square pier. Recover the short return on its far edge before
+    // partitioning floors or fitting any furniture to the lining.
+    if(!suite&&piers.length){
+      const supports=posts.concat(piers).map(q=>box([q.a,q.b])).filter(inside);
+      const blocked=(v:boolean,k:number,a:number,b:number)=>cuts.some(z=>z.v===v&&abs(z.k-k)<5&&z.a<b-1&&z.b>a+1);
+      const coverage=(v:boolean,k:number,a:number,b:number,tol=1)=>{
+        let hits=0;
+        for(let i=0;i<16;i++){
+          const u=a+(b-a)*(i+.5)/16;
+          for(let d=-tol;d<=tol;d++)if(v?ink(k+d,u):ink(u,k+d)){hits++;break;}
+        }
+        return hits;
+      };
+      for(const z of axes){
+        if(!z.v||z.b-z.a<28||min(z.k,w-z.k)<8||min(z.k,w-z.k)>21)continue;
+        const outer=z.k<w/2?0:w,l=min(z.k,outer),r=max(z.k,outer);
+        const post=supports.find(q=>q.x>l-2&&q.x<r+2&&abs(q.y-z.b)<12&&h-q.y>12&&h-q.y<35);
+        if(post&&!axes.some(q=>!q.v&&abs(q.k-z.b)<5&&q.a<r-2&&q.b>l+2)){
+          const end=post.y+7;
+          if(end>z.b&&end<h-5&&!blocked(true,z.k,z.b,end)&&!blocked(false,end,l,r)&&
+            coverage(false,end,l,r,2)>=11&&coverage(true,z.k,z.b,end,2)>=11){
+            z.b=end;
+            add.push({v:false,k:end,a:l,b:r});
+          }
+        }
+        // Keep the outside strip separate where a short jamb was
+        // interrupted by the upper pier or by a printed hatch.
+        if(z.a>10&&z.a<36&&supports.some(q=>q.x>=l-2&&q.x<=r+2&&abs(q.y-z.a)<11)&&
+          !blocked(true,z.k,0,z.a)&&coverage(true,z.k,0,z.a,2)>=12)z.a=0;
+      }
+      // A section through a pier may leave a gap between a door and
+      // its jamb. Only close that gap on the solid, printed side.
+      for(const d of cuts){
+        if(!d.v||d.a<14||d.a>32||d.b-d.a<21)continue;
+        const jamb=axes.find(z=>z.v&&abs(z.k-d.k)<3&&z.a<3&&z.b<d.a-3&&z.b>d.a-16);
+        if(jamb&&supports.some(q=>abs(q.x-d.k)<10&&abs(q.y-d.a)<11)&&
+          !blocked(true,jamb.k,jamb.b,d.a)&&coverage(true,jamb.k,jamb.b,d.a,2)>=13)jamb.b=d.a;
+      }
+      // Consecutive runs on the same axis sometimes both extend into
+      // the junction. Trim their common part without filling any opening.
+      for(const z of axes){
+        if(!z.v||z.b-z.a<80)continue;
+        const next=axes.find(a=>a.v&&abs(a.k-z.k)<.6&&a.a<z.b-2&&a.a>z.b-13&&a.b>z.b+30);
+        if(next)z.b=next.a;
+      }
+      for(const z of axes){
+        if(z.v||z.b-z.a<34||z.k<h*.52||z.k>h*.87)continue;
+        if(z.a>3&&z.a<12&&!blocked(false,z.k,0,z.a)&&coverage(false,z.k,0,z.a,2)>=12)z.a=0;
+        if(z.b<w-3&&z.b>w-12&&!blocked(false,z.k,z.b,w)&&coverage(false,z.k,z.b,w,2)>=12)z.b=w;
+      }
+    }
+    // A screen by the short side of a tub belongs to the wet room.
+    const showers:Seed[]=[];
+    for(const track of n.panelTracks??[]){
+      const q=trace(track);
+      if(!q.v||q.b-q.a<48||!wet.some(t=>abs(t.r-q.k)<16&&t.y>q.a&&t.y<q.b))continue;
+      const other=axes.find(z=>z.v&&z.k-q.k>25&&z.k-q.k<48&&abs(z.a-q.a)<5&&abs(z.b-q.b)<5);
+      if(other)showers.push({x:(other.k+q.k)/2,y:(q.a+q.b)/2,finish:'bath'});
+    }
+    const patches=panels(w,h,[...axes,...cuts,...add],[...dry,...wet,...showers,...storage,...seeds(n.toilets,'bath'),...seeds(n.basins,'bath')],rect,!suite&&piers.length>0);
     if(!patches.length||patches.length>119)continue;
     patches.push({points:[deck[0],deck[3],deck[2],deck[1]],finish:'terrace',localGrid:true,printed:true});
-    for(const post of piers)if(!posts.some(t=>hypot(post.a.x-t.a.x,(post.a.y-t.a.y)*aspect)<scale*10))posts.push(post);
-    frames.push({local,P,inside,ink,scale});
+    for(const post of piers)if(!posts.some(t=>hypot(post.a.x+post.b.x-t.a.x-t.b.x,(post.a.y+post.b.y-t.a.y-t.b.y)*aspect)<scale*18))posts.push(post);
+    const faint=(x:number,y:number)=>{
+      const p=P(x,y),z=sheet.pixels[Math.floor(p.y*sheet.height/100)*sheet.width+Math.floor(p.x*sheet.width/100)];
+      return z!==undefined&&(z&255)+(z>>8&255)+(z>>16&255)<746;
+    };
+    frames.push({local,P,inside,ink,scale,faint});
     wingFloors.push({outline,patches});
     for(const a of axes){
       const q=box([a.wall.a,a.wall.b]);
@@ -272,9 +360,21 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
       runs![i]={...run,steps:run.steps-skip};
     });
   }
-  const result:VolumeLevel=wingFloors.length?{...n,wingFloors,posts,guestWallView:[...walls.map(a=>edits.get(a)??a),...extra],
+  // A detached short mark in the curtain zone is not a wall.
+  const fittedWalls=walls.map(a=>edits.get(a)??a).filter(wall=>{
+    for(const {local,inside} of frames){
+      const a=local(wall.a),b=local(wall.b);
+      if(!inside(a)||!inside(b)||abs(a.y-b.y)>1||hypot(a.x-b.x,a.y-b.y)>3||a.x>12||a.y<300)continue;
+      if(!sliders.some(s=>{const c=local(s.a),d=local(s.b);return min(abs(c.x-a.x),abs(d.x-a.x))<5&&
+        min(c.y,d.y)>a.y+4&&max(c.y,d.y)<a.y+12;}))continue;
+      const touches=(p:Point)=>{const u=local(p);return hypot(u.x-a.x,u.y-a.y)<4||hypot(u.x-b.x,u.y-b.y)<4;};
+      if(!walls.some(z=>z.a!==wall.a&&abs(local(z.a).y-local(z.b).y)>4&&(touches(z.a)||touches(z.b))))return false;
+    }
+    return true;
+  });
+  const result:VolumeLevel=wingFloors.length?{...n,wingFloors,posts,guestWallView:[...fittedWalls,...extra],
     headboardBackings:n.headboardBackings?.flatMap(q=>pads.get(q)??[q]),stairs,stairRuns:runs}:n;
-  return frames.reduce(suiteDetails,result);
+  return frames.reduce(deluxeDetails,frames.reduce(suiteDetails,result));
 }
 
 // A square requires a dark rim on all four sides and an intermediate
