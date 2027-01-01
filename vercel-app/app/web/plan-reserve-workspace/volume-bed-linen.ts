@@ -198,7 +198,7 @@ export function bedRenderer({width,height,rgba,depth,tilt,levels,detail,rise,nom
     }
   }
   const screen:Vertex[]=[];
-  return function bed(r:Point[]){
+  return function bed(r:Point[],fitted=false){
     if(r.length!==4||!r.every(p=>Number.isFinite(p.x+p.y))||!(sine>0&&rise>0&&nominalRise>0)||
        r.every(p=>p.x<0)||r.every(p=>p.x>width)||r.every(p=>p.y<0)||r.every(p=>p.y>height+rise))return;
     const [a,b,,d]=r,ux=b.x-a.x,uy=b.y-a.y,vx=d.x-a.x,vy=d.y-a.y;
@@ -214,12 +214,14 @@ export function bedRenderer({width,height,rgba,depth,tilt,levels,detail,rise,nom
     intensity=detail?clamp((size-68)/380)/250:0;
     if(intensity>0&&detail){cloth=surfaceTile('fabric');grain=surfaceTile('wood');}
     for(const {cols,rows,vertices,skin,board} of tailor(span/length<.72,lod)){
+      if(fitted&&board)continue;
       const dz=board?head-bottom:body,z0=board?bottom:0;
       for(let k=0;k<vertices.length;k++){
         const s=vertices[k],p=screen[k]??=point(0,0,0);
         p.z=z0+s.z*dz;
-        p.x=a.x+ux*s.x+vx*s.y;
-        p.y=a.y+uy*s.x+vy*s.y-p.z;
+        const y=fitted?Math.max(0,(s.y-.052)/.948):s.y;
+        p.x=a.x+ux*s.x+vx*y;
+        p.y=a.y+uy*s.x+vy*y-p.z;
         p.u=s.u;p.v=s.v;p.light=s.light;
       }
       for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){
