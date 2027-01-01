@@ -129,3 +129,18 @@ describe('Wide bed and adjacent fitted bank',()=>{
     expect(twinBays(sheet,level)).toBe(level);
   });
 });
+
+it('includes the outside of both printed caps beside a revision cloud',()=>{
+  const {level,sheet}=fixture(0);
+  const first=twinBays(sheet,level).consoles![0];
+  const mark=(a:number,b:number)=>{
+    const y=Math.floor(b*sheet.height/100),x=Math.floor(a*sheet.width/100);
+    sheet.pixels.fill(0xff333333,y*sheet.width+x-2,y*sheet.width+x+13);
+  };
+  mark(first[3].x,first[0].y);
+  expect(twinBays(sheet,level).consoles![0]).toEqual(first);
+  mark(first[2].x,first[1].y);
+  const next=twinBays(sheet,level).consoles![0];
+  expect(next[0].y).toBeGreaterThan(first[0].y);
+  expect(next[1].y).toBeLessThan(first[1].y);
+});

@@ -40,7 +40,8 @@ export function facadeJoints(sheet:SheetPixels,level:FacadeLevel):VolumeLevel {
   const access=[...level.doors??[],...level.passages??[],...level.halls??[],...level.slidingAccess??[],
     ...level.suiteAccess??[],...level.sideAccess??[],...level.panelTracks??[],...level.thresholds??[]].map(extent);
   const beds=level.beds.filter(q=>q.length===4&&px(q[2]).x-px(q[0]).x>26&&abs(px(q[1]).x-px(q[0]).x)<.6).map(bounds);
-  const desks=level.consoles.filter(q=>q.length===4).map(bounds);
+  const consoles=level.consoles.slice();
+  const desks=level.consoles.filter(q=>q.length===4).map(q=>({...bounds(q),q}));
   const tone=(x:number,y:number)=>{
     if(x<0||y<0||x>=w||y>=h)return 0;
     const c=pixels[floor(y)*w+floor(x)];
@@ -131,7 +132,35 @@ export function facadeJoints(sheet:SheetPixels,level:FacadeLevel):VolumeLevel {
       const toe=foot&&access.some(t=>abs(t.r-foot.x)<u&&abs(t.y-foot.y)<u)?foot.y+(foot.t.widthPct??0)*w/200:end.s;
       add.push(line(mid,edge,mid,base,right-left),line(left,base,back.r,base,4*u),
         line(bath.x,base,bath.x,bath.s,g),line(end.x,top,end.x,toe,2.4*u));
-      sliders[front]={...sliders[front],a:p(right,top),b:p(end.x,top)};
+      // Three telescoping leaves show two distinct drops in the
+      // central rail. Compare both sides of each joint, not the span
+      // alone. A uniform sill or four equal steps must stay unchanged.
+      const rail=(f:number)=>{
+        const x=right+f*(end.x-right);
+        return (horizontal(top,x-2*u,x+2*u)+horizontal(top-u,x-2*u,x+2*u))/2;
+      };
+      const thirds=[.33,.66].every(f=>rail(f-.042)-rail(f+.042)>.066)&&
+        [.25,.5,.75].every(f=>rail(f-.035)-rail(f+.035)<.065);
+      sliders[front]={...sliders[front],a:p(right,top),b:p(end.x,top),...(thirds?{panels:3}:{})};
+      // Read the fine end of the hatch separately from the dark return
+      // behind the desk. A lamp cannot serve as the end of the worktop.
+      const cap=walls.find(t=>t.s-t.y<u&&abs(t.r-end.x)<u&&t.x<desk.x&&
+        t.x>desk.x-9*u&&t.y>desk.s+2*u&&t.y<desk.s+8*u);
+      const support=(y:number)=>horizontal(y,desk.x+u,desk.r-u);
+      const nose=scan(top+8*u,top+13*u,support,.205);
+      const heel=scan(desk.s-u,desk.s+2*u,support,.68);
+      if(cap&&Number.isFinite(nose+heel)&&nose<desk.y&&cap.y-heel>2*u&&cap.y-heel<6*u&&
+         support(nose+2*u)<.16&&support(heel-2*u)<.19&&
+         vertical(desk.x,nose,heel)>.16&&vertical(end.x-2*u,nose,heel)>.26&&
+         ![...access,...screens].some(q=>q.r>desk.x&&q.x<end.x&&q.s>nose&&q.y<cap.y)&&
+         !walls.some(t=>t!==cap&&t!==end&&t.r>desk.x&&t.x<end.x&&t.s>nose&&t.y<cap.y)){
+        const rear=end.x-1.2*u,lip=rear-(desk.r-desk.x);
+        replace.add(cap.t);
+        const far=cap.y+(cap.t.widthPct??0)*w/200;
+        const tip=scan(cap.x-4*u,cap.x,x=>vertical(x,heel,cap.y),.5);
+        add.push(line(Number.isFinite(tip)?tip:cap.x,(heel+far)/2,end.x,(heel+far)/2,far-heel));
+        consoles[level.consoles.indexOf(desk.q)]=[p(rear,heel),p(rear,nose-.25),p(lip,nose-.25),p(lip,heel)];
+      }
       insets=insets?.map(q=>{
         const d=bounds(q);
         return abs(d.y-top)<4*u&&abs(d.x-head.x)<4*u&&abs(d.s-base)<5*u?
@@ -256,6 +285,17 @@ export function facadeJoints(sheet:SheetPixels,level:FacadeLevel):VolumeLevel {
       if(!walls.some(t=>t!==cap&&t.r-t.x<u&&abs(t.x-stop)<2*u&&t.y<=base+u&&abs(t.s-edge)<u))
         add.push(line(stop-u,base,stop-u,edge,2*u));
     }
+    // Stop the lower desk at its own transverse ink, before the
+    // curtain. Preserve the step from solid wall to fixed side glass.
+    const deskEdge=(y:number)=>horizontal(y,desk.x+2*u,desk.r-u);
+    const cutoff=scan(desk.s-3*u,desk.s,deskEdge,.65);
+    const atHead=scan(desk.y,desk.y+2*u,deskEdge,.5)+.5;
+    if(Number.isFinite(cutoff+atHead)&&desk.s-cutoff>.5*u&&atHead>desk.y&&
+       cutoff-atHead>60*u&&deskEdge(cutoff-2*u)<.35&&abs(end-desk.r)<3*u&&
+       !access.some(t=>t.x<end&&t.r>desk.x&&t.y<cutoff&&t.s>atHead)){
+      const lip=end-(desk.r-desk.x);
+      consoles[level.consoles.indexOf(desk.q)]=[p(end,cutoff),p(end,atHead),p(lip,atHead),p(lip,cutoff)];
+    }
     const sideGlass=sidePane;
     if(sideGlass){
       if(jamb.y<sideGlass.y-u)add.push(line(jamb.x,jamb.y,jamb.x,sideGlass.y,2*u));
@@ -285,6 +325,6 @@ export function facadeJoints(sheet:SheetPixels,level:FacadeLevel):VolumeLevel {
     }
   }
   if(!replace.size)return level;
-  return {...level,structuralWalls:[...level.structuralWalls.filter(t=>!replace.has(t)),...add],
+  return {...level,consoles,structuralWalls:[...level.structuralWalls.filter(t=>!replace.has(t)),...add],
     openings:[...(level.openings??[]).filter(t=>!drop.has(t)),...glass],sliders,footprints:rings,...(insets?{bedroomInsets:insets}:{})};
 }

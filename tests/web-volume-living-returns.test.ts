@@ -108,3 +108,14 @@ describe('living room returns and fitted cabinets',()=>{
     expect(livingReturns(sheet,level)).toBe(level);
   });
 });
+
+it('uses two concordant tracks to check the length of a short entrance',()=>{
+  const {sheet,level,p,line}=fixture(.22,'detail');
+  level.doors![0].b=p(0,23.86);
+  const out=livingReturns(sheet,level);
+  expect(out.liningInserts).toHaveLength(1);
+  expect(out.wallHatches).toHaveLength(1);
+  expect(out.doors).toBe(level.doors);
+  level.sliders![1]=line([-139,227,6,227]);
+  expect(livingReturns(sheet,level)).toBe(level);
+});

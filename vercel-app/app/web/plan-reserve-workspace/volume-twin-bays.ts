@@ -144,7 +144,13 @@ export function twinBays(sheet:SheetPixels,level:Details,sanitary=true):VolumeLe
     const sliders:NonNullable<VolumeLevel['sliders']>=[...result.sliders??[],{...wall(start,top,stop,top,4),panels:4}];
     const endY=Math.max(...desk.map(q=>local(q).y));
     const deskTop=Math.max(top+5,Math.min(...desk.map(q=>local(q).y),tableLight.y-11));
-    const consoles=result.consoles!.map(q=>q===desk?box(stop-1.6,endY,stop-12.5,deskTop):q);
+    // When the revision cloud splits the track, the light and hatch
+    // endpoints were sampled at pixel centres. Include the outer edges
+    // only with corroborating transverse strokes at both ends.
+    const capped=(y:number)=>[3,5,7,9,11].filter(dx=>
+      [-.5,0,.5].some(dy=>ink(stop-dx,y+dy)>.13)).length>=4;
+    const inset=split&&capped(deskTop)&&capped(endY) ? .32 : 0;
+    const consoles=result.consoles!.map(q=>q===desk?box(stop-1.6,endY+inset,stop-12.5,deskTop-inset):q);
     const deskLights=[...result.deskLights??[],box(stop-11.2,tableLight.y-4.5,stop-2.2,tableLight.y+4.5)];
     const lights=[...result.bedsideLights??[]],nightstands=[...result.nightstands??[]];
     const fittedBacks=result.fittedBacks?.slice();

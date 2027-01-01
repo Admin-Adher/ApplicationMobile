@@ -55,6 +55,7 @@ export function readingCorner(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
         const u=rel(t);return u.x>x&&u.x<r&&u.y>y&&u.y<s;
       }));
     let changed=false;
+    let walls=level.structuralWalls;
     for(const [start,end,bulb,base] of [[-25,-3.4,-12.4,-16],[41.4,73.6,49.1,43.3]]){
       if(!nightstands.some(q=>q.length===4&&near(q[0],0,base)&&near(q[2],10,base+10))||
         [...tops,...lights].some(q=>q.some(t=>{const u=rel(t);return abs(u.x-5)<7&&u.y>=start-1&&u.y<=end+1;}))||
@@ -68,8 +69,27 @@ export function readingCorner(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
       stroke(80,64.3,95,64.3,58)>=27&&stroke(79.4,65,79.4,75,58)>=27&&
       stroke(80,75,95,75,58)>=27&&disc(88.5,46.2)&&
       !deskLights.some(q=>q.some(t=>near(t,88.5,46,9)))&&!busy(70,50,96,76)){
-      desks[desk]=box(95.2,-28,83,64.2);
-      desks.push(box(95.2,64.2,79.4,75.1));
+      // Two strokes across the short return indicate three sections.
+      // Keep them separate from the long writing surface.
+      const split=desks.length<=97&&[84,89.5].every(x=>stroke(x,67,x,72.5,120)>=26)&&
+        [87,92].every(x=>stroke(x,67,x,72.5,80)<8);
+      const rear=walls?.find(t=>near(t.a,98.2,-29,.75)&&near(t.b,98.2,87,.75)&&
+        t.widthPct&&abs(t.widthPct*w/100/Math.sqrt(k)-6)<.5);
+      let back=95.2,start=-28;
+      if(rear&&split&&stroke(94,-27,94,63,59)>26){
+        const edge=rel(rear.a).x+rear.widthPct!*w/200/Math.sqrt(k);
+        back=93.9;start=rel(rear.a).y;
+        walls=walls!.map(t=>t===rear?{...t,a:p((edge+back)/2,start),b:p((edge+back)/2,rel(t.b).y),
+          widthPct:(edge-back)*Math.sqrt(k)*100/w}:t);
+      }
+      desks[desk]=box(back,start,83,64);
+      const stops=split?[back,89.5,84,79.4]:[back,79.4];
+      // Set the interior faces back slightly so the joint stays legible
+      // when the cutaway is viewed from above.
+      for(let i=1;i<stops.length;i++){
+        const a=stops[i-1]-(i>1 ? .25 : 0),b=stops[i]+(i<stops.length-1 ? .25 : 0);
+        desks.push(box(a,64,b,75.1));
+      }
       deskLights.push(box(92.5,42.2,84.5,50.2));
       if(stroke(82.5,52.4,75,53.1)>=22&&stroke(75,61,82.5,61.8)>=22&&stroke(73.1,54.2,73.1,60)>=20)
         chairs.push([p(72,52),p(82.8,52),p(82.8,62.2),p(72,62.2)]);
@@ -80,7 +100,7 @@ export function readingCorner(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
       fittings.push({kind:'paddedSeat',room:'',ring:[p(34.2,56.4),p(24.9,49.2),p(12.6,65.3),p(21.8,72.5)]});
       changed=true;
     }
-    if(changed)return {...level,consoles:desks,deskLights,chairs,fittings,bedsideShelves:tops,bedsideLights:lights};
+    if(changed)return {...level,structuralWalls:walls,consoles:desks,deskLights,chairs,fittings,bedsideShelves:tops,bedsideLights:lights};
   }
   return level;
 }

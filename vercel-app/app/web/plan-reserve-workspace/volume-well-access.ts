@@ -236,6 +236,13 @@ export function wellAccess(sheet:SheetPixels,level:VolumeLevel):VolumeLevel {
       if(!start||!end||!near(start,87.5,94,4)||!near(end,87.5,41,4))return run;
       return {...run,exterior:{...e,bridge:[start,q[1],q[2],end]}};
     });
+    // A small leaf on the dining side of the shaft is an inspection
+    // face. Require the swing, jamb and internal frame. Do not cut the wall.
+    const hatch=stroke(-31,134.8,-25.5,134.8,209)>24&&arc(-24.6,134.7,6.7,2)>21&&
+      stroke(-24,128,-24,134,148)>25&&stroke(-16,128,-16,134,128)>24&&
+      stroke(-30,132,-26.5,132,212)<8;
+    if(hatch&&(level.wallHatches?.length??0)<32&&!level.wallHatches?.some(q=>q.some(t=>near(t,-24,131,8))))
+      extra.wallHatches=[...level.wallHatches??[],[p(-25,127.6),p(-25,135),p(-18.8,135),p(-18.8,127.6)]];
     const twins=roomClear&&verified([[72,176,72,187],[72,194,72,206],[72,188,78,188],[72,194,78,194]]);
     const bowl=box(68.9,220.2,81,227.9),basins=box(69.3,172.6,82.2,209.3);
     return {...level,...extra,structuralWalls:kept,footprints,stairRuns,doors:fixed,passages:passages.filter(e=>e!==side),
