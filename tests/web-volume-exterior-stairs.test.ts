@@ -32,6 +32,19 @@ function paths(missing='',mirror=false,words=['DOWN','UP']){
     const angle=Math.PI*70/180;
     if(missing!=='tail')flight(x+15*Math.cos(angle),235+15*Math.sin(angle),angle,missing==='unequal'&&x>300?8:12);
     flight(x+67,164,Math.PI/2,missing==='few'?4:6);
+    if(['break','diagonal','noTread','continuation'].includes(missing)||(missing==='one'&&x<300)){
+      const cx=x+67;
+      if(missing!=='noTread')stroke(cx-11,206,cx-3,206);
+      if(missing==='diagonal')stroke(cx-12,212,cx+12,200);
+      else {
+        stroke(cx-12,212,cx-2,207);
+        stroke(cx-2,207,cx-1,203);
+        stroke(cx-1,203,cx+1,209);
+        stroke(cx+1,209,cx+2,205);
+        stroke(cx+2,205,cx+12,200);
+      }
+      if(missing==='continuation')stroke(cx+2,206,cx+12,206);
+    }
   }
   const level:VolumeLevel={id:'a',label:'A',width,height,pins:[],rooms:[],footprints:rings,
     structuralWalls:rings.map(r=>({a:r[0],b:r[1]}))};
@@ -79,6 +92,27 @@ describe('Exterior flights between detached slabs',()=>{
     expect(projected?.tail).toHaveLength(4);
     expect(projected?.bridge).not.toEqual(floors[0].stairRuns[0]?.exterior?.bridge);
     expect(projected?.entry.every(t=>Number.isFinite(t.x+t.y))).toBe(true);
+  });
+  it.each([false,true])('accepts a zigzag with a clipped tread and retains only full steps (mirror %s)',mirror=>{
+    const {sheet,lines,level}=paths('break',mirror);
+    const result=auditVolume(sheet,level,{lines});
+    expect(result.report.coverage?.stairCuts).toBe(2);
+    expect(result.report.issues.filter(i=>i.kind==='stairs')).toEqual([{kind:'stairs',status:'corrected',count:4}]);
+    expect(result.level.stairRuns?.map(q=>q.steps)).toEqual([22,6,22,6]);
+    expect(result.level.footprints).toBe(level.footprints);
+    expect(result.level.stairRuns?.[1].exterior?.entry.slice(2)).toEqual(result.level.stairs?.[1].slice(0,2).reverse());
+  });
+  it('keeps the other well in review when only one break is printed',()=>{
+    const {sheet,lines,level}=paths('one');
+    const result=auditVolume(sheet,level,{lines});
+    expect(result.report.coverage?.stairCuts).toBe(1);
+    expect(result.report.issues).toContainEqual({kind:'stairs',status:'review',count:1});
+  });
+  it.each(['diagonal','noTread','continuation'])('retains the alert for an ambiguous end (%s)',kind=>{
+    const {sheet,lines,level}=paths(kind);
+    const report=auditVolume(sheet,level,{lines}).report;
+    expect(report.coverage?.stairCuts).toBeUndefined();
+    expect(report.issues).toContainEqual({kind:'stairs',status:'review',count:2});
   });
   it('rejects conflicts and preserves explicit checks',()=>{
     const {sheet,lines,level,p}=paths();

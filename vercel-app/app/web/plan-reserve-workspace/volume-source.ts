@@ -1,3 +1,5 @@
+import {facadeJoints} from './volume-facade-joints';
+import {sleepingTraces} from "./volume-sleeping-traces";
 import {bedroomCasework} from './volume-bedroom-casework';
 import {fitBedroomWalls} from './volume-fit-bedroom-walls';
 import {twinBays} from './volume-twin-bays';
@@ -437,7 +439,7 @@ export async function sheetGeometry(
       const base=partitionMemory(pixels,detailed);
       const fitted=fitBedroomWalls(pixels,bedroomCasework(pixels,base));
       const recovered=twinBays(pixels,fitted,!checks.includes('sanitary'));
-      return recovered===fitted?base:recovered;
+      return facadeJoints(pixels,sleepingTraces(pixels,recovered===fitted?base:recovered));
     };
     level={...finish(result.level,watch),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
