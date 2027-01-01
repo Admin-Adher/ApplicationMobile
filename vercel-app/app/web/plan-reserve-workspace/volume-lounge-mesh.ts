@@ -1,3 +1,4 @@
+import type {SittingPiece} from './volume-sitting-room';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import {material} from './volume-furniture-materials';
 
@@ -201,6 +202,61 @@ export function loungeRenderer({width,height,rise,sine,unit,blue,detail,stone,qu
       box(u,.057,u+.113,.943,.403,.411,wood,i%2?honey:oak);
     }
   }
+  function sittingPiece(q:Point[],kind:SittingPiece['kind']){
+    const f=frame(q);
+    if(!f)return;
+    const {fine,legs,at,slab,box,disk,cushion}=f;
+    if(kind==='seat'){
+      legs(.24,.041,.108,.115);
+      slab(.035,.076,.203,.264,wood,oak);
+      cushion(.075,.127,.925,.998,.257,.445,green,sage,.24,.0,linen);
+      cushion(.027,.009,.973,.211,.242,.837,deep,green,.24,.065,sage);
+      if(fine)cushion(.144,.163,.856,.336,.427,.646,sand,linen,.46,.033);
+      for(const x of [.006,.915]){
+        for(const y of [.088,.831])box(x,y,x+.075,y+.054,.206,.587,wood,oak);
+        box(x,.02,x+.079,.972,.571,.612,wood,honey);
+        if(fine)box(x+.009,.071,x+.07,.919,.61,.618,bronze,oak);
+      }
+    }else if(kind==='end'||kind==='bench'){
+      legs(.35,.052,.11,.09);
+      slab(.045,.044,.116,.147,wood,cane);
+      slab(.023,.055,.32,.384,wood,oak);
+      if(kind==='end'){
+        slab(.014,.062,.38,.508,wood,honey);
+        slab(.002,.069,.505,.54,stoneEdge,stone);
+      }else{
+        cushion(.005,.005,.995,.995,.372,.472,sand,linen,.195);
+      }
+    }else if(kind==='pebble'){
+      for(const [x,y] of [[.5,.143],[.137,.75],[.863,.75]]){
+        box(x-.036,y-.036,x+.036,y+.036,0,.443,wood,oak);
+        if(fine)box(x-.038,y-.038,x+.038,y+.038,0,.036,bronze,brass);
+      }
+      const top=Array.from({length:fine?48:18},(_,i)=>{
+        const t=tau*i/(fine?48:18);
+        return at(.5+.414*Math.sin(t)-.082*Math.sin(2*t),.524-.426*Math.cos(t)-.084*Math.cos(2*t));
+      });
+      panel(top,.425*meter,.46*meter,wood,oak);
+      panel(top,.46*meter,.477*meter,bronze,honey);
+    }else if(kind==='round'){
+      disk(.286,0,.04,metal,bronze);
+      disk(.204,.04,.464,wood,oak);
+      disk(.425,.464,.496,wood,honey);
+      disk(.498,.496,.528,stoneEdge,stone);
+    }else{
+      const floor=kind==='standingLamp',base=floor?0:.528,h=floor?1.39:.55;
+      const band=(r:number,z:number,to:number,color:RGB,lid:RGB)=>disk(r,base+h*z,base+h*to,color,lid);
+      band(.253,0,.036,bronze,brass);
+      band(.156,.036,.082,ceramic,stone);
+      band(.032,.082,.729,bronze,brass);
+      band(.489,.717,.74,bronze,brass);
+      const steps=fine?9:3;
+      for(let i=0;i<steps;i++)band(.484-.131*i/steps,.74+.23*i/steps,.74+.23*(i+1)/steps,linen,piping);
+      band(.362,.97,.99,bronze,brass);
+      band(.324,.99,.992,linen,piping);
+      band(.053,.992,1,bronze,brass);
+    }
+  }
   function livingPiece(q:Point[],kind:'sofas'|'armchairs'|'lowTables',corner?:'main'|'side'){
     const f=frame(q);
     if(!f)return;
@@ -380,7 +436,7 @@ export function loungeRenderer({width,height,rise,sine,unit,blue,detail,stone,qu
     }
     return true;
   }
-  return {livingPiece,lounger,roundTable,diningTable,patioPiece,loungeFitting};
+  return {sittingPiece,livingPiece,lounger,roundTable,diningTable,patioPiece,loungeFitting};
 }
 
 // Rugs belong on the slab, before the contact shadows. Keep the weave in

@@ -1,3 +1,4 @@
+import {sittingRoom} from './volume-sitting-room';
 import {withEnvelope} from './volume-envelope';
 import {readingCorner} from './volume-reading-corner';
 import {poolTerrace} from './volume-pool-terrace';
@@ -476,7 +477,7 @@ export async function sheetGeometry(
       const recovered=twinBays(pixels,base,sanitary);
       const joined=facadeJoints(pixels,sleepingTraces(pixels,recovered));
       const terrace=poolTerrace(pixels,sanitary?wellAccess(pixels,joined):joined,analysis.lines);
-      return sanitary?readingCorner(pixels,terrace):terrace;
+      return sanitary?sittingRoom(pixels,readingCorner(pixels,terrace)):terrace;
     };
     level={...withEnvelope(finish(result.level,watch),analysis.lines,analysis.partial),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
