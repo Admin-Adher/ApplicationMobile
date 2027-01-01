@@ -29,10 +29,11 @@ export async function unlockPair(key:string,origin:string,signal:AbortSignal){
   const proof=hex(await digest('bt-read-1/'+key));
   const cipher=await crypto.subtle.importKey('raw',await digest('bt-decrypt-1/'+key),
     'AES-GCM',false,['decrypt']);
-  // This closure retains the read proof and non-exportable decryption key only.
-  return openPair(proof,cipher,origin,signal);
+  const live=await crypto.subtle.importKey('raw',await digest('bt-refresh-2/'+key),
+    'AES-GCM',false,['decrypt']);
+  return openPair(proof,cipher,live,origin,signal);
 }
-async function openPair(proof:string,cipher:CryptoKey,origin:string,signal:AbortSignal){
+async function openPair(proof:string,cipher:CryptoKey,live:CryptoKey,origin:string,signal:AbortSignal){
   async function check(method:'GET'|'HEAD'){
     signal.throwIfAborted();
     const res=await fetch(origin+'/v1/view',{method,headers:{Authorization:'Bearer '+proof},
@@ -43,10 +44,28 @@ async function openPair(proof:string,cipher:CryptoKey,origin:string,signal:Abort
       throw Error('SERVICE');
     return res;
   }
-  const bytes=await readLimited((await check('GET')).body,524288);
+  let etag:string|null=null;
+  async function load(){
+    const response=await check('GET');
+    const pair=await decrypt(response,proof,cipher,live);
+    signal.throwIfAborted();
+    etag=response.headers.get('etag');
+    return pair;
+  }
+  const pair=await load();
+  return {pair,verify:async()=>{
+    const current=(await check('HEAD')).headers.get('etag');
+    signal.throwIfAborted();
+    if(current&&current!==etag)return load();
+  }};
+}
+
+async function decrypt(response:Response,proof:string,cipher:CryptoKey,live:CryptoKey){
+  const bytes=await readLimited(response.body,524288);
   if(bytes.length<32)throw Error('SIZE');
-  const packed=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12),
-    additionalData:encode('bt-view-1/'+proof)},cipher,bytes.slice(12));
+  const offset=bytes[0]===66&&bytes[1]===84&&bytes[2]===50&&bytes[3]===10?4:0;
+  const packed=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(offset,offset+12),
+    additionalData:encode(offset?'bt-volume-v2':'bt-view-1/'+proof)},offset?live:cipher,bytes.slice(offset+12));
   const stream=new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'));
   const pair=JSON.parse(new TextDecoder().decode(await readLimited(stream,2_000_000)),(k,v)=>{
     if(['__proto__','constructor','prototype','texture','quality','source','url','uri','reserves','reviews','references','examples','notes','memory','metadata','attachments','email'].includes(k)
@@ -60,6 +79,5 @@ async function openPair(proof:string,cipher:CryptoKey,origin:string,signal:Abort
       !Array.isArray(l.rooms)||!l.rooms.length||!Array.isArray(l.pins)||l.pins.length||
       !Array.isArray(l.structuralWalls)||!l.structuralWalls.length)||
       pair.levels[0].id===pair.levels[1].id)throw Error('INVALID');
-  signal.throwIfAborted();
-  return {pair,verify:async()=>{await check('HEAD');signal.throwIfAborted();}};
+  return pair;
 }

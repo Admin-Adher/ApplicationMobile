@@ -24,6 +24,7 @@ function mapExterior(e:ExteriorStair,fn:(p:Point)=>Point):ExteriorStair{
 }
 export type StairRun = {fold?:{lower:Point[];steps:number};landing?:Point[];exterior?:ExteriorStair;steps:number; ascent?:1|-1; arrival?:true; inferred?:true; paired?:true};
 type PostTrace=WallTrace & {square?:true};
+type RailDetail={slats?:number;lip?:true};
 export type VolumeLevel = VerticalMeasures & {
   envelope?:import("./volume-envelope").Envelope;
   purpose?:SheetPurpose;
@@ -41,7 +42,7 @@ export type VolumeLevel = VerticalMeasures & {
   cover?: Cover;
   roofPatches?: Point[][];
   posts?: PostTrace[];
-  rails?: WallTrace[];
+  rails?: (WallTrace & RailDetail & {widthPct?:number})[];
   terracePools?:Point[][];
   poolShelves?:Point[][];
   plantRoomsBelow?:Point[][];
@@ -136,7 +137,7 @@ type Floor = {
   roofPatches?: Point[][];
   jambs:WallTrace[]; suiteAccess:WallTrace[]; slidingAccess:WallTrace[];
   halls:WallTrace[]; sideAccess:WallTrace[]; passages:(WallTrace & {gauge?:number})[];
-  doors:(WallTrace & {gauge?:number})[]; posts:PostTrace[]; rails:WallTrace[]; sliders:(WallTrace & {panels?:number;gauge?:number;frameCut?:boolean})[]; thresholds:WallTrace[];
+  doors:(WallTrace & {gauge?:number})[]; posts:PostTrace[]; rails:(WallTrace & RailDetail & {gauge?:number})[]; sliders:(WallTrace & {panels?:number;gauge?:number;frameCut?:boolean})[]; thresholds:WallTrace[];
   stairs:Point[][];
   stairRuns:(StairRun|undefined)[];
   panelTracks:WallTrace[]; swingPairs:WallTrace[];
@@ -543,9 +544,11 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
         ...(run.arrival===true && run.paired===true?{paired:true as const}:{}),
         ...(run.inferred===true?{inferred:true as const}:{})} : undefined);
   });
-  const mapLines=(lines?: (PostTrace & {frameCut?:boolean;panels?:number;widthPct?:number})[])=>structural && footprints.length ? (lines??[]).slice(0,200)
+  const mapLines=(lines?: (PostTrace & RailDetail & {frameCut?:boolean;panels?:number;widthPct?:number})[])=>structural && footprints.length ? (lines??[]).slice(0,200)
     .filter(w=>w && onSheet(w.a) && onSheet(w.b) && !same(w.a,w.b)).map(w=>({a:world(w.a),b:world(w.b),panels:w.panels,...(w.frameCut?{frameCut:true}:{}),
-      ...((lines===level.sliders||lines===level.doors)&&w.widthPct&&w.widthPct>0&&w.widthPct<1?{gauge:w.widthPct*span/100}:{}),
+      ...((lines===level.sliders||lines===level.doors||lines===level.rails)&&w.widthPct&&w.widthPct>0&&w.widthPct<1?{gauge:w.widthPct*span/100}:{}),
+      ...(lines===level.rails&&w.lip===true?{lip:true as const}:{}),
+      ...(lines===level.rails&&w.slats&&Number.isInteger(w.slats)&&w.slats>=3&&w.slats<=64?{slats:w.slats}:{}),
       ...(lines===level.posts&&w.square===true?{square:true as const}:{})})) : [];
   const panelTracks=mapLines(level.panelTracks),swingPairs=mapLines(level.swingPairs);
   const thresholds=mapLines(level.thresholds),doors=mapLines(level.doors),passages=mapLines(level.passages);
@@ -779,7 +782,8 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const ceilingMarks=floor.id===activeId?floor.ceilingMarks?.map(p=>({...project(p),kind:p.kind})):undefined;
     const roofPatches=floor.roofPatches?.map(q=>q.map(project));
     const footprints=floor.footprints.map(ring=>ring.map(project));
-    const mapLines=(lines:(PostTrace & {frameCut?:boolean;panels?:number;gauge?:number})[])=>lines.map(l=>({a:project(l.a),b:project(l.b),panels:l.panels,...(l.frameCut?{frameCut:true}:{}),
+    const mapLines=(lines:(PostTrace & RailDetail & {frameCut?:boolean;panels?:number;gauge?:number})[])=>lines.map(l=>({a:project(l.a),b:project(l.b),panels:l.panels,...(l.frameCut?{frameCut:true}:{}),
+      ...(l.lip?{lip:true as const}:{}),...(l.slats?{slats:l.slats}:{}),
       ...(l.gauge?{gauge:l.gauge*scale}:{}),
       ...(l.square===true?{square:true as const}:{})}));
     const panelTracks=mapLines(floor.panelTracks),swingPairs=mapLines(floor.swingPairs);

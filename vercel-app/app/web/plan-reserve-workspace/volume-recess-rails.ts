@@ -1,3 +1,4 @@
+import {recessFront} from './volume-recess-front';
 import type {SheetPixels} from '../../../../lib/copilot/plan-extract-raster';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import type {VolumeLevel} from './volume-geometry';
@@ -217,6 +218,10 @@ function slattedRecess(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
 // Do this after furnishing the recess. The original, untrimmed tracks
 // establish the room axes, but the glass ends on the faces of the jambs.
 export function recessJambs(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
+  return recessFront(sheet,fitJambs(sheet,level));
+}
+
+function fitJambs(sheet:SheetPixels,level:VolumeLevel):VolumeLevel{
   const {pixels,width:w,height:h}=sheet,{structuralWalls:walls,sliders,rails,slidingAccess,thresholds}=level;
   if(level.purpose||level.cover||!level.footprints?.length||!walls?.length||walls.length>900||
      !sliders?.length||sliders.length>80||!rails?.length||rails.length>128||
