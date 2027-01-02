@@ -1,3 +1,4 @@
+import {dryBays,terraceEdge} from './volume-terrace-edge';
 import {rowSeating} from './volume-row-seating';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import type {VolumeLevel} from './volume-geometry';
@@ -198,7 +199,8 @@ export function guestDetails(space:RowSpace,n:VolumeLevel,bays:Bay[]):VolumeLeve
     }
   }
   const fit=(q:Point[])=>moved.get(q)??q;
-  return rowSeating({...n,measuredFloors:{...n.measuredFloors,patches},guestWallView:[...n.guestWallView.map(q=>ends.get(q)??q),...extra],
+  const seated=rowSeating({...n,measuredFloors:{...n.measuredFloors,patches},guestWallView:[...n.guestWallView.map(q=>ends.get(q)??q),...extra],
     nightstands:n.nightstands?.map(fit),headboardBackings:n.headboardBackings?.map(fit),sofas:n.sofas?.map(fit),
     ...(lamps.length?{bedsideLights:lamps}:{}),...(rugs.length?{rugs}:{}),...(tracks.length?{panelTracks:tracks}:{})},space,half);
+  return terraceEdge(dryBays(seated,space,bays),space);
 }
