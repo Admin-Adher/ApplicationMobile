@@ -251,7 +251,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   // Fill the measured face only up to the visible side of the existing
   // wall. Both edges can have different bearings in a tapered lining.
-  function lining([a,b,c,d]:Point[],gauge:number,low:boolean){
+  function lining([a,b,c,d]:Point[],gauge:number,low=false){
     const toward=(p:Point,q:Point)=>{
       const dx=q.x-p.x,dy=(q.y-p.y)/sine,t=Math.min(1,gauge*.5/Math.max(.001,Math.hypot(dx,dy)));
       return {x:p.x+t*dx,y:p.y+t*dy*sine};
