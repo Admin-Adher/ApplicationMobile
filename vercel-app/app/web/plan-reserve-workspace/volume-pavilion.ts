@@ -1,3 +1,4 @@
+import {wingRecesses} from './volume-wing-recesses';
 import {terraceFrame} from './volume-terrace-frame';
 import {fitSofaBack} from './volume-sofa-backing';
 import {fitArrival,fitPier} from './volume-raster-anchors';
@@ -422,7 +423,7 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
   const result:VolumeLevel=wingFloors.length?{...n,wingFloors,posts,guestWallView:[...fittedWalls,...extra],
     headboardBackings:n.headboardBackings?.flatMap(q=>pads.get(q)??[q]),stairs,stairRuns:runs}:n;
   const fitted=frames.reduce(insetDetails,frames.reduce(guestReturns,frames.reduce(stairBay,frames.reduce(deluxeDetails,frames.reduce(suiteDetails,result)))));
-  const seated=frames.reduce(fitSofaBack,fitted);
+  const seated=frames.reduce(wingRecesses,frames.reduce(fitSofaBack,fitted));
   // Extend the interior frame to the outside of its own deck.
   return frames.reduce((level,f)=>terraceFrame(level,{...f,
     inside:p=>p.y<=400&&p.y>=0&&f.inside({x:p.x,y:0})}),seated);
