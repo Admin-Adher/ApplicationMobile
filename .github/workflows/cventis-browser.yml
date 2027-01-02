@@ -28,7 +28,7 @@ jobs:
           name: pdf-reader-b687b8e7
           path: reader/
           retention-days: 1
-      - name: Build tested web revision
+      - name: Build pinned browser assets
         working-directory: vercel-app
         env:
           NEXT_TELEMETRY_DISABLED: "1"
