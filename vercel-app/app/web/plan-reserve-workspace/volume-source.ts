@@ -1,3 +1,4 @@
+import {wingAxes} from "./volume-wing-axes";
 import {pavilionRooms} from './volume-pavilion';
 import {guestRow} from './volume-guest-row';
 import {finishWings} from './volume-finish-wings';
@@ -432,7 +433,10 @@ export async function sheetGeometry(
     // request extra checks but cannot veto the sheet's measured repairs.
     const review=id&&!prepared?readReview(id):undefined;
     const watch=review?.watch??[],automatic=review?.automatic??(id&&prepared?prepared.hints(id.family):[]);
-    const original=level, pixels=raster;
+    const pixels=raster;
+    const detached=level.cover&&level.purpose==="furniture"&&!watch.length&&!level.rooms.some(r=>r.confirmed)&&
+      (level.footprints?.length??0)>=2&&level.decks?.length===level.footprints?.length;
+    const original=detached?wingAxes(pixels,level.stairs?.length===2?stairEvidence(pixels,level,analysis.lines):level):level;
     const options={watch,automatic,accessRooms,lines:analysis.lines};
     const result=auditVolume(raster,original,options);
     const symbols=(analysis as PlanAnalysis&{serviceSymbols?:unknown}).serviceSymbols;
