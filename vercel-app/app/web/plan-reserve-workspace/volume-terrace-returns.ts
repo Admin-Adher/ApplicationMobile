@@ -12,13 +12,17 @@ export function terraceReturns(deck:P[],sliders:Slider[],sine:number){
   const normal=(p:P)=>((p.y-a.y)*dx/sine-(p.x-a.x)*dy)/size;
   const length=normal(b);
   if(length<=0||Math.abs(along(b))>.01||Math.abs(along(c)-size)>.01||Math.abs(normal(c)-length)>.01)return;
-  const rows=sliders.filter(s=>s.panels===3&&s.stagger&&s.gauge&&Math.abs(normal(s.a))<s.gauge&&
-    Math.abs(normal(s.b)-normal(s.a))<.01&&along(s.a)>0&&along(s.b)<size&&along(s.b)-along(s.a)>size*.35)
+  const rows=sliders.filter(s=>s.stagger&&s.gauge&&Math.abs(normal(s.a))<s.gauge&&
+    Math.abs(normal(s.b)-normal(s.a))<.01&&along(s.a)>0&&along(s.b)<size&&along(s.b)-along(s.a)>size*.25)
     .sort((u,v)=>along(u.a)-along(v.a));
-  if(rows.length!==2)return;
-  const [first,last]=rows,l=along(first.a),r=size-along(last.b),edge=first.gauge!*.45;
-  if(first.stagger===last.stagger||along(first.b)>=along(last.a)||Math.abs(normal(first.a)-normal(last.a))>.01||
-    Math.min(l,r)<edge||Math.max(l,r)>size*.06||edge>length*.12)return;
+  if(!rows.length||rows.length>2)return;
+  const first=rows[0],last=rows[rows.length-1];
+  if(first===last){
+    if(first.panels!==5&&first.panels!==6)return;
+  }else if(first.panels!==3||(last.panels!==3&&last.panels!==2)||
+    first.stagger===last.stagger||along(first.b)>=along(last.a)||Math.abs(normal(first.a)-normal(last.a))>.01)return;
+  const l=along(first.a),r=size-along(last.b),edge=first.gauge!*.45;
+  if(Math.min(l,r)<edge||Math.max(l,r)>size*.06||edge>length*.12)return;
   const at=(u:number,v:number)=>({x:a.x+(dx*u-dy*v)/size,y:a.y+sine*(dy*u+dx*v)/size});
   return [{a:at(l/2,0),b:at(l/2,length-edge),width:l},
     {a:at(0,length-edge/2),b:at(size,length-edge/2),width:edge},

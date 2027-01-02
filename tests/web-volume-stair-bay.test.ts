@@ -1,5 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import type {VolumeLevel} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
+import {guestReturns} from '../vercel-app/app/web/plan-reserve-workspace/volume-guest-returns';
 import {stairBay} from '../vercel-app/app/web/plan-reserve-workspace/volume-stair-bay';
 import {terraceReturns} from '../vercel-app/app/web/plan-reserve-workspace/volume-terrace-returns';
 
@@ -80,5 +81,62 @@ describe('stair and wet return',()=>{
     expect(terraceReturns(deck,rows.slice(1),.5)).toBeUndefined();
     rows[1].stagger=1;
     expect(terraceReturns(deck,rows,.5)).toBeUndefined();
+  });
+});
+
+describe('guest wall faces',()=>{
+  it('caps the landing jambs at the printed face and centres the skew leaf',()=>{
+    const n=make();
+    n.guestWallView!.push(line(114,0,114,14),line(114,42,114,47),
+      line(64,47,114,47),line(111,47,111,113),line(236,0,236,63),line(144,63,236,63));
+    n.doors=[line(113.5,14,114.5,42)];
+    const m=stairBay(n,{...frame,ink:(x,y)=>frame.ink(x,y)||Math.abs(x-114)<.1||Math.abs(x-111)<.1});
+    const [post,,,back,edge]=m.guestWallView!.slice(-6);
+    expect(local(post.a).y).toBeCloseTo(2);
+    expect(post.widthPct).toBeGreaterThan(0);
+    expect(edge.widthPct).toBeGreaterThan(0);
+    expect(m.doors![0].a).toEqual(post.b);
+    expect(local(m.doors![0].b).x).toBeCloseTo(local(back.a).x);
+    expect(local(m.doors![0].b).y).toBeCloseTo(42);
+  });
+  const print={...frame,ink:(x:number,y:number)=>Math.abs(x-7)<.55||Math.abs(x-242)<.55||
+    Math.abs(y-310)<4||Math.abs(y-398)<1};
+  function single(panels:number){
+    const n=make();
+    n.guestWallView=[line(0,0,0,310),line(250,0,250,310),line(0,310,9,310),line(240,310,250,310)];
+    n.sliders=[{...line(240,310,9,310),panels}];
+    n.decks=[[P(0,310),P(0,400),P(250,400),P(250,310)]];
+    return n;
+  }
+  for(const count of [5,6])it('fits two banks on '+count+' leaves without splitting the opening',()=>{
+    const n=single(count),m=guestReturns(n,print);
+    expect(m.sliders).toHaveLength(1);
+    const s=m.sliders![0];
+    expect(s.panels).toBe(count);
+    expect(s.stagger).toBe(1);
+    expect(local(s.a).x).toBeCloseTo(7);
+    expect(local(s.b).x).toBeCloseTo(242);
+    expect(guestReturns(m,print)).toBe(m);
+    const rows=[{...s,gauge:s.widthPct}];
+    expect(terraceReturns(m.decks![0],rows,1)?.length).toBe(3);
+  });
+  it('retains the narrow pier between unequal banks',()=>{
+    const n=single(5);
+    n.guestWallView!.push(line(145,310,150,310),line(147,175,147,310));
+    n.sliders=[{...line(9,310,145,310),panels:3},{...line(150,310,240,310),panels:2}];
+    const m=guestReturns(n,print);
+    expect(m.sliders?.map(s=>s.stagger)).toEqual([1,-1]);
+    expect(local(m.sliders![1].a).x-local(m.sliders![0].b).x).toBeCloseTo(5);
+    n.guestWallView!.pop();
+    expect(guestReturns(n,print)).toBe(n);
+  });
+  it('requires separate faces, a clear opening and a supported panel count',()=>{
+    const n=single(5);
+    for(const ink of [()=>false,()=>true,(x:number,y:number)=>x<230&&print.ink(x,y)])
+      expect(guestReturns(n,{...print,ink})).toBe(n);
+    const short=single(3);
+    expect(guestReturns(short,print)).toBe(short);
+    n.doors=[line(75,310,105,310)];
+    expect(guestReturns(n,print)).toBe(n);
   });
 });

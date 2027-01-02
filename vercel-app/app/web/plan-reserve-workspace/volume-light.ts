@@ -251,14 +251,14 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   // Fill the measured face only up to the visible side of the existing
   // wall. Both edges can have different bearings in a tapered lining.
-  function lining([a,b,c,d]:Point[],gauge:number){
+  function lining([a,b,c,d]:Point[],gauge:number,low=false){
     const toward=(p:Point,q:Point)=>{
       const dx=q.x-p.x,dy=(q.y-p.y)/sine,t=Math.min(1,gauge*.5/Math.max(.001,Math.hypot(dx,dy)));
       return {x:p.x+t*dx,y:p.y+t*dy*sine};
     };
     const ring=[a,b,toward(c,b),toward(d,a)];
     if((b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x)<0)ring.reverse();
-    prism(ring,0,1,white,crown);
+    prism(ring,0,low?.12:1,white,crown);
   }
   function prism(ring:Point[],from:number,to:number,body:RGB,lid:RGB){
     const lift=(p:Point,f:number)=>({x:p.x,y:p.y-f*rise,z:f*rise});
@@ -381,15 +381,18 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     // Slider tracks, unlike a punched window, run down to the floor.
     const glass:RGB=blue?[188,212,247]:[214,225,230],frame:RGB=[132,141,150];
     const along=(f:number)=>({x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f});
-    if(stagger&&(panels===2||panels===3||panels===4)){
+    if(stagger&&(panels===2||panels===3||panels===4||panels===5||panels===6)){
       const dx=b.x-a.x,dy=(b.y-a.y)/sine,len=Math.hypot(dx,dy);
       if(len<.01)return;
-      const pitch=gauge/panels;
+      // Paired banks share the same runners and meet in the middle.
+      const tracks=panels>4?3:panels;
+      const pitch=gauge/tracks;
       const end=Math.min(.08,Math.max(.5,pitch*.45)/len);
       strip(a,b,gauge,0,.016,frame,frame);
       if(!low)strip(a,b,gauge,.91,1);
       for(let i=0;i<panels;i++){
-        const d=(i-(panels-1)/2)*pitch*stagger;
+        const runner=panels>4?Math.min(i,panels-1-i):i;
+        const d=(runner-(tracks-1)/2)*pitch*stagger;
         const at=(t:number)=>{
           const q=along(t);
           return {x:q.x-dy*d/len,y:q.y+dx*d*sine/len};
@@ -1398,7 +1401,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
           const inset=kind==='basins'&&f.insetCounters.some(top=>
             insideRoom({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2},top));
           const backing=kind==='basins'?f.basinFaces?.[i]:undefined;
-          if(backing)mesh.lining(backing.map(screen),gauge*scale);
+          if(backing)mesh.lining(backing.map(screen),gauge*scale,cutaway);
           const builtIn=kind==='baths'&&(f.bathSurrounds??[]).some(deck=>
             insideRoom({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2},deck));
           mesh.fixture(q.map(screen),kind,kind==='baths'?f.bathTaps[i]:undefined,inset||!!backing,!!backing,inset||builtIn);

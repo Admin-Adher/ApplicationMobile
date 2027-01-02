@@ -79,8 +79,13 @@ export function stairBay(n:VolumeLevel,{P,local,inside,ink,scale}:Frame):VolumeL
     edits.set(z.s,{a:P((cheek+outer)/2,z.y),b:P(z.r,z.y)});
   const upperReturn=h.find(z=>near(z.l,0)&&near(z.r,lining.x)&&near(z.y,lining.t));
   if(upperReturn)edits.set(upperReturn.s,cross(0,left,lint,lint+2));
-  for(const z of v)if(z.x>outer&&near(z.t,head.y)&&z.b<end.t)
-    edits.set(z.s,{...z.s,a:P(z.x,lint)});
+  // End the returns on the face of the cross wall. Giving them a
+  // physical width prevents the renderer adding another end cap.
+  for(const z of v)if(z.x>outer&&near(z.t,head.y)&&z.b<end.t){
+    const connected=h.some(a=>near(a.r,z.x)&&near(a.y,z.b));
+    const half=connected?1.5:2.5;
+    edits.set(z.s,vert(z.x-half,z.x+half,lint,z.b));
+  }
   const stairs=n.stairs.map(q=>q===f.q?rect(left,firstStep,cheek,last):q);
   const align=(q:Point[])=>q.map(p=>{const z=local(p);return near(z.x,box(q).l)?P(outer,z.y):p;});
   const wardrobes=n.wardrobes?.map(q=>q===closet.q?align(q):q);
@@ -93,7 +98,11 @@ export function stairBay(n:VolumeLevel,{P,local,inside,ink,scale}:Frame):VolumeL
       const z=box(q.points);
       return !(q.finish==='living'&&near(z.l,0)&&near(z.r,back.x,2)&&near(z.t,cap.y,2)&&near(z.b,back.b,2));
     });
-    return {...g,patches};
+    return {...g,patches:patches.map(q=>{
+      const z=box(q.points);
+      return q.finish==='living'&&near(z.t,0)&&z.r>outer?
+        {...q,points:q.points.map(p=>{const a=local(p);return near(a.y,0)?P(a.x,lint):p;})}:q;
+    })};
   });
   // Require two discrete runs on the room side of the partition, one
   // centred over the tub and one opposite the freestanding block.
@@ -128,6 +137,25 @@ export function stairBay(n:VolumeLevel,{P,local,inside,ink,scale}:Frame):VolumeL
         }
         for(const z of bands)guestMarks.push({kind:'shelf',ring:rect(z.l,face,z.r-1,face+3)});
       }
+    }
+  }
+  // The door swing is drawn against one face of the short pier.
+  // Recover the centre from the continuation beside the hand basin.
+  const approach=v.find(z=>near(z.t,head.y)&&z.x>outer+10&&z.b<top.t&&z.h<24);
+  if(approach){
+    const sill=h.find(z=>near(z.l,side.x)&&near(z.r,approach.x)&&z.y>approach.b+16&&z.y<approach.b+40);
+    const stub=sill&&v.find(z=>near(z.x,approach.x)&&near(z.b,sill.y)&&z.h<8);
+    const continuation=sill&&v.find(z=>near(z.t,sill.y)&&z.h>20&&approach.x-z.x>1&&approach.x-z.x<4);
+    const door=stub&&doors?.find(s=>near(trace(s).x,approach.x)&&near(trace(s).t,approach.b)&&near(trace(s).b,stub.t));
+    if(sill&&stub&&continuation&&door&&trace(door).w<2&&
+      coverage(approach.x,lint+2,approach.x,approach.b,1)>27&&
+      coverage(continuation.x,sill.y+2,continuation.x,sill.y+12,1)>27){
+      const x=continuation.x,half=approach.x-x+.5;
+      edits.set(approach.s,vert(x-half,x+half,lint,approach.b));
+      edits.set(stub.s,vert(x-half,x+half,stub.t,sill.y));
+      edits.set(sill.s,cross(outer,x+half,stub.t,sill.y+3));
+      edits.set(continuation.s,vert(x-half,x+half,sill.y,continuation.b));
+      doors=doors?.map(s=>s===door?{...s,a:P(x,local(s.a).y),b:P(x,local(s.b).y),widthPct:half*2*scale}:s);
     }
   }
   const result={...n,doors,guestMarks,stairs,wardrobes,insetCounters,wingFloors:floors};

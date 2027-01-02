@@ -49,6 +49,18 @@ describe('Individual hand basin opposite an observed WC',()=>{
     expect(r.basins[0]).toBe(basin);
     expect(r.basinFaces.some(Boolean)).toBe(false);
   });
+  it('lowers the basin lining with the partition without losing its base',()=>{
+    const draw=(low?:boolean)=>{
+      const pixels=new Uint8ClampedArray(80*100*4);
+      const mesh=lightBuffer(80,100,pixels,40,Math.PI/3,false,true);
+      mesh.lining([{x:45,y:52},{x:45,y:90},{x:25,y:90},{x:25,y:52}],8,low);
+      return (y:number)=>pixels[4*(y*80+36)+3];
+    };
+    expect(draw()(20)).toBe(255);
+    const low=draw(true);
+    expect(low(20)).toBe(0);
+    expect(low(60)).toBe(255);
+  });
   it('fills only the distance to the wall face and draws the tap towards the centre',()=>{
     const pixels=new Uint8ClampedArray(120*140*4);
     const mesh=lightBuffer(120,140,pixels,.01,Math.PI/2,false,true);
