@@ -1,0 +1,36 @@
+name: Reproduce locked PDF raster dependencies
+on:
+  push:
+    branches: ['build/canvas-check-db234fe3']
+permissions:
+  contents: read
+jobs:
+  raster:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: db234fe3e6553916bb877dccc35421bc60631289
+          persist-credentials: false
+      - name: Collect public drawing dependencies for local regression
+        run: |
+          mkdir -p raster
+          node <<'JS'
+          const lock = require('./vercel-app/package-lock.json');
+          (async () => {
+            for (const name of ['canvas','canvas-linux-x64-gnu']) {
+              const {resolved, integrity} = lock.packages['node_modules/@napi-rs/' + name];
+              if (!resolved.startsWith('https://registry.npmjs.org/@napi-rs/')) throw Error('registry');
+              const data = Buffer.from(await (await fetch(resolved)).arrayBuffer());
+              if ('sha512-' + require('node:crypto').createHash('sha512').update(data).digest('base64') !== integrity) throw Error('integrity');
+              require('node:fs').writeFileSync('raster/' + name + '.tgz',data);
+            }
+          })();
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: locked-raster-db234fe3
+          path: raster/
+          retention-days: 1
+          if-no-files-found: error
