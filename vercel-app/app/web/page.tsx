@@ -102,6 +102,7 @@ import {
 import { pdfCenter, pdfSheetId, readPdfPosition, trackPdfPosition } from './plan-reserve-workspace/pdf-position';
 import { beginPlanStartup, warmRestoredReader, type PlanStartup } from './plan-reserve-workspace/plan-startup';
 import { PlanStudio, type StudioSelection } from './plan-reserve-workspace/PlanStudio';
+import { sheetCatalog, sheetCaption, openedSheetKind } from './plan-reserve-workspace/sheet-catalog';
 import { companionSheets, type StudioMode } from './plan-reserve-workspace/studio-model';
 import studioUi from './plan-reserve-workspace/PlanStudio.module.css';
 import { foregroundRead } from '../../lib/plan-read-priority';
@@ -11487,7 +11488,31 @@ function PlansView({
   const [openedPdf, setOpenedPdf] = useState<string | null>(null);
   const firstSheet = useRef(selectedPlan?.id);
   const explicitLink = useRef(openLinkedPlan ? selectedPlan?.id : null);
-  const firstBuilding = entry && selectedPlan ? getPlanBuildingKey(selectedPlan) : 'all';
+  // Keep the source objects for editing, pins, access checks and reports.
+  // Only the navigator and its level selector consume the display catalog.
+  const readerCatalog = useMemo(() => {
+    const sheets = sheetCatalog(plans.filter((p:any) => !p.deleted_at && !p.file_deleted_at && p.is_latest_revision !== false)
+      .map((p:any) => {
+        const project = String(getChantierId(p));
+        const source = String(p.uri ?? p.url ?? '');
+        return {...getPlanDisplayLocation(p, projects.find((q:any) => String(q.id) === project)),
+          project, id:String(p.id), source, name:String(p.name ?? ''),
+          filename:String(p.file_name ?? p.original_filename ?? ''),
+          type:isPdfPlan(p,source) ? 'pdf' : 'other'};
+      }));
+    const rows = plans.map((p:any) => {
+      const view = sheets.get(String(p.id));
+      if (!view) return p;
+      const caption = sheetCaption(view.kind,lang);
+      return {...p,building:view.building,building_name:view.building,building_id:view.buildingId,
+        level:view.level,level_name:view.level,level_id:view.levelId,
+        readerDetail:view.detail,readerCaption:caption,readerAlias:getPlanBuildingName(p)};
+    });
+    const display = new Map<string,any>(rows.map((p:any) => [String(p.id),p] as const));
+    return {sheets,rows,display};
+  }, [plans,projects,lang]);
+  const displayKey = (p:any) => getPlanBuildingKey(readerCatalog.display.get(String(p.id)) ?? p);
+  const firstBuilding = entry && selectedPlan ? displayKey(selectedPlan) : 'all';
   const planWorkspace = useResponsiveWorkspaceNavigation({
     hasDetail: Boolean(selectedPlan),
     initialDetailOpen: Boolean((openLinkedPlan || entry?.detail) && selectedPlan),
@@ -11817,7 +11842,7 @@ function PlansView({
     [reserves],
   );
   const selectedPlanReserve = planReserves.find((reserve: any) => reserve.id === selectedPlanReserveId) ?? null;
-  const selectedPlanBuildingKey = selectedPlan ? getPlanBuildingKey(selectedPlan) : 'all';
+  const selectedPlanBuildingKey = selectedPlan ? displayKey(selectedPlan) : 'all';
   const openPlanIssues = useMemo(() => reserves.filter(canReviewReserve), [reserves]);
   const reserveCountByPlanId = useMemo(() => {
     const counts = new Map<string, number>();
@@ -11832,23 +11857,25 @@ function PlansView({
     return plans.filter((plan: any) => getChantierId(plan) === getChantierId(selectedPlan)
       && (plan.id === selectedPlan?.id || (!plan.deleted_at && plan.is_latest_revision !== false)))
       .map((plan: any) => {
-        const location = getPlanDisplayLocation(plan, project);
+        const sheet = readerCatalog.sheets.get(String(plan.id));
+        const location = sheet ?? getPlanDisplayLocation(plan, project);
         const source = String(plan.uri ?? plan.url ?? '').trim();
         return {
           ...location, id: String(plan.id), project: String(getChantierId(plan)),
           building: location.building === 'Sans bâtiment' ? '' : location.building,
-          name: String(plan.name ?? ''), revision: String(plan.revision_code ?? plan.revisionCode ?? ''),
+          name: [sheet?.detail ? sheetCaption(openedSheetKind(sheet.kind,plan.id === selectedPlan?.id ? selectedPlanResolvedUri : ''),lang) : '',String(plan.name ?? '')].filter(Boolean).join(' · '),
+          revision: String(plan.revision_code ?? plan.revisionCode ?? ''),
           version: plan.uploaded_at ? JSON.stringify([plan.uploaded_at, plan.revision_number]) : undefined,
           source: plan.file_deleted_at ? '' : source,
           type: isPdfPlan(plan, source) ? 'pdf' : String(plan.file_type ?? plan.fileType ?? ''),
           count: reserveCountByPlanId.get(String(plan.id)) ?? 0,
         };
       });
-  }, [plans, projects, selectedPlan, reserveCountByPlanId]);
+  }, [plans, projects, selectedPlan, reserveCountByPlanId, readerCatalog, lang, selectedPlanResolvedUri]);
   const activeSheet = switchPlans.find((plan: { id: string }) => plan.id === String(selectedPlan?.id));
   const planLibrary = useMemo(
-    () => buildPlanLibraryModel(plans, openPlanIssues, locale),
-    [locale, plans, openPlanIssues],
+    () => buildPlanLibraryModel(readerCatalog.rows, openPlanIssues, locale),
+    [locale, readerCatalog, openPlanIssues],
   );
   const buildingGroups = planLibrary.groups;
   const buildingFamilies = planLibrary;
@@ -12516,7 +12543,7 @@ function PlansView({
                           <span><WorkspaceIcon name="document" size={18} /></span>
                           <div>
                             <strong>{plan.name}</strong>
-                            <small>{[getPlanLevelName(plan), plan.revision_code].filter(Boolean).join(' · ') || 'Plan'}</small>
+                            <small>{[getPlanLevelName(plan), plan.readerCaption, plan.revision_code].filter(Boolean).join(' · ') || 'Plan'}</small>
                           </div>
                           <em>{detailsPending ? '…' : planReserveCount}</em>
                         </button>
@@ -12577,7 +12604,7 @@ function PlansView({
                     !plan.replaced_by_plan_id && plan.is_latest_revision!==false
                     ? startVolumeRead({userId:authUserId,projectId:getChantierId(plan),planId:id,lang,
                       revision:choice.source,version:choice.version,page:1},{size:plan.size,syncing}) : undefined);
-                  const key = getPlanBuildingKey(plan);
+                  const key = displayKey(plan);
                   setSelectedBuildingKey(key);
                   rememberBuildingGroup(key);
                   if (isCompactPlanView) setCompactExpandedBuildingKey(key);

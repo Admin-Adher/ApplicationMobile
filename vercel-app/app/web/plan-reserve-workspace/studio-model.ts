@@ -4,10 +4,10 @@ import type { SwitchPlan } from './plan-switcher-model';
 export type StudioMode = 'plan' | 'volume' | 'split';
 export function companionSheets<T extends SwitchPlan>(selected: T | undefined, sheets: readonly T[]) {
   // A location name alone cannot disambiguate a missing building ID.
-  if (!selected?.project || !selected.buildingId || !selected.level || selected.type !== 'pdf' || !selected.source) return [];
+  if (!selected?.project || selected.detail || !selected.buildingId || !selected.level || selected.type !== 'pdf' || !selected.source) return [];
   const floor = floorNumber(selected.level);
   if (floor === undefined) return [];
-  return sheets.filter(s => s.id !== selected.id && s.project === selected.project &&
+  return sheets.filter(s => !s.detail && s.id !== selected.id && s.project === selected.project &&
     (s.source.startsWith('btmedia://') || legacyPlanRef(s.source)) && Math.abs((floorNumber(s.level) ?? NaN) - floor) === 1 &&
     s.type === 'pdf' && Boolean(s.source) && s.source !== selected.source &&
     s.buildingId === selected.buildingId && !!s.level && s.level !== selected.level &&

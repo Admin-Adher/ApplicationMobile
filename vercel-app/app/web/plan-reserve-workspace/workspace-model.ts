@@ -199,7 +199,8 @@ export function buildPlanLibraryModel(
       ...group,
       reserveCount: reserveIdsByBuilding.get(group.key)?.size ?? 0,
       levels: [...group.levels].sort((a, b) => a.localeCompare(b, locale, { numeric: true, sensitivity: 'base' })),
-      plans: group.plans.sort((a, b) => stringField(a, 'name').localeCompare(stringField(b, 'name'), locale, { numeric: true, sensitivity: 'base' })),
+      plans: group.plans.sort((a, b) => Number(!!a.readerDetail)-Number(!!b.readerDetail)
+        || stringField(a, 'name').localeCompare(stringField(b, 'name'), locale, { numeric: true, sensitivity: 'base' })),
     }))
     .sort((a, b) => {
       if (a.key === '__none__') return 1;
@@ -262,7 +263,7 @@ export function filterPlanLibraryGroups(
       const displayPlans = groupMatches
         ? group.plans
         : group.plans.filter(plan => normalizeWorkspaceText([
-            plan.name,
+            plan.name, plan.readerCaption, plan.readerAlias,
             planBuildingName(plan),
             planLevelName(plan),
             plan.revision_code,
