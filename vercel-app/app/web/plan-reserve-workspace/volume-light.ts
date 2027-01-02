@@ -1,3 +1,4 @@
+import {entryFaces} from './volume-entry-steps';
 import {terraceReturns} from './volume-terrace-returns';
 import {sideGlass} from './volume-side-glass';
 import {bridgeRails} from './volume-bridge-rails';
@@ -1171,6 +1172,19 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       ctx.lineWidth=2;ctx.strokeStyle='#205eff';ctx.stroke(slab);
     }
     ctx.restore();
+    // Draw below the slab and the wall buffer, without cutting stair voids.
+    for(const q of f.entrySteps??[]){
+      ctx.save();
+      ctx.lineWidth=.72;
+      ctx.strokeStyle=blue?'#8497ba':'#a2907c';
+      for(const face of entryFaces(q,f.finishUnit,f.tilt)){
+        const path=rings([face.points]);
+        ctx.fillStyle=face.kind==='tread'?(blue?'#dce6fa':'#ede0ca'):
+          face.kind==='riser'?(blue?'#aab9d3':'#bcaa91'):(blue?'#95a7c7':'#aa9883');
+        ctx.fill(path);ctx.stroke(path);
+      }
+      ctx.restore();
+    }
     const stone=ctx.createLinearGradient(edge.left,edge.top,edge.right,edge.bottom);
     stone.addColorStop(0,blue?'#dce7ff':'#ebe6df');
     stone.addColorStop(.52,blue?'#eaf0ff':'#f6f1ed');
