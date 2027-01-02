@@ -1,3 +1,4 @@
+import {guestReturns} from './volume-guest-returns';
 import {stairBay} from './volume-stair-bay';
 import {deluxeDetails} from './volume-deluxe-details';
 import {suiteDetails} from './volume-suite-details';
@@ -407,7 +408,7 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
   });
   const result:VolumeLevel=wingFloors.length?{...n,wingFloors,posts,guestWallView:[...fittedWalls,...extra],
     headboardBackings:n.headboardBackings?.flatMap(q=>pads.get(q)??[q]),stairs,stairRuns:runs}:n;
-  return frames.reduce(stairBay,frames.reduce(deluxeDetails,frames.reduce(suiteDetails,result)));
+  return frames.reduce(guestReturns,frames.reduce(stairBay,frames.reduce(deluxeDetails,frames.reduce(suiteDetails,result))));
 }
 
 // A square requires a dark rim on all four sides and an intermediate
