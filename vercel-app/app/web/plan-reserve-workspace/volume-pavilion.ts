@@ -1,3 +1,4 @@
+import {fitSofaBack} from './volume-sofa-backing';
 import {fitArrival,fitPier} from './volume-raster-anchors';
 import {insetDetails} from './volume-inset-details';
 import {guestReturns} from './volume-guest-returns';
@@ -419,7 +420,8 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
   });
   const result:VolumeLevel=wingFloors.length?{...n,wingFloors,posts,guestWallView:[...fittedWalls,...extra],
     headboardBackings:n.headboardBackings?.flatMap(q=>pads.get(q)??[q]),stairs,stairRuns:runs}:n;
-  return frames.reduce(insetDetails,frames.reduce(guestReturns,frames.reduce(stairBay,frames.reduce(deluxeDetails,frames.reduce(suiteDetails,result)))));
+  const fitted=frames.reduce(insetDetails,frames.reduce(guestReturns,frames.reduce(stairBay,frames.reduce(deluxeDetails,frames.reduce(suiteDetails,result)))));
+  return frames.reduce(fitSofaBack,fitted);
 }
 
 // A square requires a dark rim on all four sides and an intermediate
