@@ -1477,7 +1477,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         mesh.bed(bed.map(screen),fitted);
       }
       for(const {main,side} of sofaGroups(f.sofas)){
-        mesh.livingPiece(main.map(screen),'sofas',side?'main':undefined);
+        mesh.livingPiece(main.map(screen),'sofas',side?'main':undefined,
+          !side&&f.threePanelBacks?.includes(f.sofas.indexOf(main)));
         if(side)mesh.livingPiece(side.map(screen),'sofas','side');
       }
       for(const kind of ['armchairs','lowTables'] as const)
