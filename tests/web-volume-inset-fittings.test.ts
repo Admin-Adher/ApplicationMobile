@@ -80,4 +80,29 @@ describe('Recessed fittings on rotated sheets',()=>{
       expect(Math.max(...ys)).toBeCloseTo(i?199:104);
     }
   });
+  it('extends only the rear edge to an uninterrupted lining with two cushion seams',()=>{
+    const couch=rect(111,245,143,195);
+    const n:VolumeLevel={...empty,printScale:50,beds:[rect(90,110,150,160)],
+      benches:[rect(76,129,87,161)],nightstands:[rect(140,80,147,103),rect(140,166,147,191)],
+      rugs:[rect(84,84,140,104),rect(84,166,140,260)],sofas:[couch],
+      guestWallView:[{...line(149,100,149,270),widthPct:4/16}]};
+    const print=(x:number,y:number)=>Math.abs(x-147)<.6||Math.abs(x-110)<.6||
+      Math.abs(y-195)<.6||Math.abs(y-245)<.6||
+      (x>134&&[212.5,227.5].some(t=>Math.abs(y-t)<.6));
+    const f={...frame,ink:print,faint:print};
+    const m=insetFittings(n,f);
+    const fitted=m.sofas![0];
+    expect(fitted[0]).toEqual(P(147,245));
+    expect(fitted[1]).toEqual(P(147,195));
+    expect(fitted.slice(2)).toEqual(couch.slice(2));
+    expect(m.threePanelBacks).toEqual([fitted[0]]);
+    expect(m.guestWallView).toBe(n.guestWallView);
+    expect(insetFittings(m,f)).toEqual(m);
+    for(const other of [{...n,doors:[line(149,196,149,218)]},{...n,sofas:[couch,couch]},
+      {...n,sofas:[couch.slice().reverse()]},{...n,printScale:undefined}]){
+      expect(insetFittings(other,f).sofas).toBe(other.sofas);
+    }
+    const broken=(x:number,y:number)=>Math.abs(y-212.5)>2&&print(x,y);
+    expect(insetFittings(n,{...f,ink:broken,faint:broken}).sofas).toBe(n.sofas);
+  });
 });

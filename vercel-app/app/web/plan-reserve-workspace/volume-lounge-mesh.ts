@@ -161,30 +161,32 @@ export function loungeRenderer({width,height,rise,sine,unit,blue,detail,stone,qu
     if(fine)cushion(.202,.142,.798,.396,.44,.69,sand,linen,.49,.052);
   }
 
-  function couch(f:Frame,corner?:'main'|'side',outdoor=false){
+  function couch(f:Frame,corner?:'main'|'side',outdoor=false,three=false){
     const {L,D,box,legs,fine,cushion}=f;
     const timbre=outdoor?green:sand,seat=outdoor?sage:linen;
     const arm=clamp(.19*D/L,.034,.145),left=corner?0:arm,right=1-arm;
-    const n=outdoor?2:clamp(Math.round(L/D),corner?1:2,5);
+    const n=three?3:outdoor?2:clamp(Math.round(L/D),corner?1:2,5);
     const pitch=(right-left)/n;
     legs(.18,.047,.10,.138);
     box(.045,.054,.955,.934,.126,.184,wood,oak);
     if(fine)box(.049,.939,.951,.953,.15,.17,bronze,brass);
+    if(three)box(.025,0,.975,.06,.18,.61,timbre,sand);
     cushion(.005,.007,.995,.995,.172,.34,timbre,timbre,.20,0,timbre);
     for(const l of corner?[right]:[0,right]){
       cushion(l,.018,l+arm,.979,.276,.603,timbre,timbre,.30,0,outdoor?sage:linen);
     }
+    if(three)cushion(left,.222,right,.993,.317,.455,timbre,seat,.26);
     for(let i=0;i<n;i++){
       const l=left+(i+.012)*pitch,r=left+(i+.988)*pitch;
-      cushion(l,.222,r,.993,.317,.455,timbre,seat,.26);
+      if(!three)cushion(l,.222,r,.993,.317,.455,timbre,seat,.26);
       cushion(l,.012,r,.333,.283,.819,timbre,outdoor?green:sand,.356,.076,outdoor?sage:linen);
     }
     if(corner==='main')cushion(.002,.306,arm,.999,.29,.819,sand,sand,.31,0,linen);
     if(fine&&n>1){
-      for(const side of corner?[1]:[-1,1]){
-        const x=side<0?left+.36*pitch:right-.36*pitch;
-        const half=pitch*.295;
-        cushion(x-half,.287,x+half,.49,.441,.693,outdoor?camel:deep,outdoor?linen:green,.52,.049,seat);
+      for(const side of three?[-1,0,1]:corner?[1]:[-1,1]){
+        const x=three?(side===0?.405:side<0?.19:.80):side<0?left+.36*pitch:right-.36*pitch;
+        const half=three?.105:pitch*.295;
+        cushion(x-half,three?(side===0?.31:.28):.287,x+half,three?(side===0?.61:.56):.49,.441,.693,outdoor?camel:deep,outdoor?linen:green,.52,.049,seat);
       }
     }
   }
@@ -257,12 +259,12 @@ export function loungeRenderer({width,height,rise,sine,unit,blue,detail,stone,qu
       band(.053,.992,1,bronze,brass);
     }
   }
-  function livingPiece(q:Point[],kind:'sofas'|'armchairs'|'lowTables',corner?:'main'|'side'){
+  function livingPiece(q:Point[],kind:'sofas'|'armchairs'|'lowTables',corner?:'main'|'side',three=false){
     const f=frame(q);
     if(!f)return;
     if(kind==='lowTables')lowTable(f,false);
     else if(kind==='armchairs')tubChair(f);
-    else couch(f,corner);
+    else couch(f,corner,false,three);
   }
   // Terrace benches use the long AD edge for the measured back.
   function lounger(q:Point[]){

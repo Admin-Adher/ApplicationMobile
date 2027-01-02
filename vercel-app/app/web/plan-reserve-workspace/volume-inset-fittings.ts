@@ -1,3 +1,4 @@
+import {defaultCeiling,metersAtScale} from './volume-heights';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import type {VolumeLevel} from './volume-geometry';
 
@@ -59,6 +60,37 @@ export function insetFittings(n:VolumeLevel,{local,P,inside,ink,faint,scale}:Fra
        near(upper.l,lower.l,4)&&near(first.l,upper.r,4)&&near(last.l,lower.r,4)&&
        near(first.b,bed.t,9)&&near(last.t,bed.b,9)&&first.h<last.h&&
        items(n.sofas).some(s=>s.t>lower.t&&s.b<lower.b&&s.l<lower.r)){
+      // The clear strip along a backrest may be an inset in the
+      // upholstered symbol. Keep the front fixed when the end lines
+      // continue to a single uninterrupted wall behind the sofa.
+      const couches=items(n.sofas);
+      const couch=couches[0],breadth=n.metersPerWidth??metersAtScale(n.width,n.printScale);
+      if(couches.length===1&&couch.w>20&&couch.h>couch.w*1.35&&couch.h<couch.w*2.15&&
+         couch.t>last.b&&couch.t-last.b<14&&couch.b<lower.b&&near(couch.r,last.r,6)&&
+         near(local(couch.q[0]).x,couch.r)&&near(local(couch.q[1]).x,couch.r)&&
+         breadth&&Number.isFinite(breadth)&&breadth>0){
+        const backs=n.guestWallView.map(s=>({...box([s.a,s.b]),s})).filter(z=>
+          z.w<.4&&z.t<couch.t&&z.b>couch.b&&z.x>couch.r&&z.x<couch.r+couch.w*.3);
+        if(backs.length===1){
+          const wall=backs[0],width=wall.s.widthPct??(defaultCeiling*.065*100/breadth);
+          const face=wall.x-width/(2*scale),gap=face-couch.r;
+          const conflict=[...n.openings??[],...n.doors??[],...n.sliders??[],...n.passages??[],
+            ...n.slidingAccess??[],...n.suiteAccess??[],...n.panelTracks??[],
+            ...n.guestWallView.filter(s=>s!==wall.s)].map(s=>box([s.a,s.b])).some(z=>
+              z.l<=wall.x+1&&z.r>=couch.r-1&&z.t<couch.b&&z.b>couch.t);
+          const crosses=(y:number)=>[-.5,0,.5].some(d=>hits(false,y+d,couch.l+2,face-1)>27);
+          const seam=(y:number)=>[-.75,0,.75].some(d=>
+            hits(false,y+d,couch.r-couch.w*.25,couch.r)>26&&hits(false,y+d,couch.r-couch.w*.25,couch.r,true)>6);
+          if(!conflict&&gap>1&&gap<couch.w*.16&&hits(true,face,couch.t+1,couch.b-1,true)>28&&
+             crosses(couch.t)&&crosses(couch.b)&&hits(true,couch.l-1,couch.t+2,couch.b-2)>26&&
+             seam(couch.y-couch.h*.15)&&seam(couch.y+couch.h*.15)&&
+             hits(true,couch.x,couch.t+1,couch.b-1,true)<20){
+            const fitted=couch.q.map((p,i)=>i<2?P(face,local(p).y):p);
+            result={...result,sofas:n.sofas?.map(q=>q===couch.q?fitted:q),
+              threePanelBacks:[...n.threePanelBacks??[],fitted[0]]};
+          }
+        }
+      }
       const replace=new Map<Point[],Point[]>();
       for(const q of rugs){
         const l=peak(true,q.l,q.t+2,q.b-3);
