@@ -1,3 +1,4 @@
+import {insetFittings} from './volume-inset-fittings';
 import {entryPair} from './volume-entry-steps';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import type {VolumeLevel} from './volume-geometry';
@@ -170,6 +171,6 @@ export function insetDetails(n:VolumeLevel,{local,P,inside,ink,faint,scale}:Fram
       }
     }
   }
-  if(!edits.size&&!extra.length)return result;
-  return {...result,guestWallView:[...n.guestWallView.map(s=>edits.get(s)??s),...extra]};
+  if(edits.size||extra.length)result={...result,guestWallView:[...n.guestWallView.map(s=>edits.get(s)??s),...extra]};
+  return insetFittings(result,{local,P,inside,ink,faint,scale});
 }
