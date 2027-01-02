@@ -10,6 +10,7 @@ import {
   type CSSProperties,
   type FormEvent,
 } from 'react';
+import { zoneSuggestions, zoneKey, type RoomHint } from '../plan-reserve-workspace/sheet-catalog';
 import { WorkspaceIcon, type WorkspaceIconName } from '../plan-reserve-workspace/WorkspaceChrome';
 import {
   buildChantiersWorkspaceModel,
@@ -45,6 +46,7 @@ type CompanyView = 'all' | 'selected';
 
 type ChantiersWorkspaceProps = {
   projects: ChantierSource[];
+  roomHints?: RoomHint[];
   companies: CompanySource[];
   selectedProjectId: string;
   setSelectedProjectId: (projectId: string) => void;
@@ -164,10 +166,12 @@ function draftFromProject(project?: ChantierSource): ChantierDraft {
 }
 
 function ProjectStructureEditor({
+  roomHints,
   buildings,
   onChange,
   onRequestText,
 }: {
+  roomHints: RoomHint[];
   buildings: BuildingSource[];
   onChange: (buildings: BuildingSource[]) => void;
   onRequestText: (title: string) => Promise<string | null>;
@@ -243,12 +247,12 @@ function ProjectStructureEditor({
     setExpanded(current => new Set(current).add(buildingId));
   }
 
-  async function addZone(buildingId: string, levelId: string) {
+  async function addZone(buildingId: string, levelId: string, suggestion?:string) {
     const buildingIndex = buildings.findIndex((item, index) => buildingKey(item, index) === buildingId);
     const building = buildings[buildingIndex];
     const level = (building?.levels ?? []).find((item, levelIndex) => String(item.id ?? `level-${levelIndex}`) === levelId);
-    const zoneName = await onRequestText('Nom de la zone');
-    if (!zoneName?.trim()) return;
+    const zoneName = suggestion ?? await onRequestText('Nom de la zone');
+    if (!level || !zoneName?.trim() || (level.zones??[]).some(z=>zoneKey(z.name??'')===zoneKey(zoneName))) return;
     updateLevel(buildingId, levelId, {
       zones: [...(level?.zones ?? []), { id: createStructureId('zone'), name: zoneName.trim() }],
     });
@@ -380,6 +384,7 @@ function ProjectStructureEditor({
                     {levels.map((level, levelIndex) => {
                       const levelId = String(level.id ?? `level-${levelIndex}`);
                       const zones = Array.isArray(level.zones) ? level.zones : [];
+                      const suggested=zoneSuggestions(roomHints,key,levelId,zones);
                       const levelName = String(level.name ?? '').trim() || `Niveau ${levelIndex + 1}`;
                       return (
                         <section key={levelId} className={styles.structureLevel}>
@@ -427,6 +432,15 @@ function ProjectStructureEditor({
                                 Ajouter une zone
                               </button>
                             </div>
+                            {suggested.length>0&&<details>
+                              <summary style={{cursor:'pointer',paddingBlock:8}}>Chambres proposées par les plans ({suggested.length})</summary>
+                              <small>Choisissez les zones à ajouter, puis enregistrez le chantier.</small>
+                              <div style={{display:'flex',flexWrap:'wrap',gap:6,marginTop:8}}>
+                                {suggested.map(name=><button type="button" key={name}
+                                  style={{borderRadius:8,border:'1px solid #c0d4ef',padding:'8px 12px',color:'#003d87',background:'#eef5ff',cursor:'pointer'}}
+                                  onClick={()=>addZone(key,levelId,name)}>+ {name}</button>)}
+                              </div>
+                            </details>}
                             {zones.length ? (
                               <div className={styles.structureZones}>
                                 {zones.map((zone, zoneIndex) => {
@@ -485,6 +499,7 @@ function ProjectStructureEditor({
 }
 
 export default function ChantiersWorkspace({
+  roomHints = [],
   projects,
   companies,
   selectedProjectId,
@@ -1068,7 +1083,7 @@ export default function ChantiersWorkspace({
                         <h3>Structure bâtiments / niveaux / zones</h3>
                         <p>Dépliez uniquement le bâtiment à modifier pour conserver une interface fluide.</p>
                       </div>
-                      <ProjectStructureEditor buildings={draft.buildings} onChange={buildings => updateDraft({ buildings })} onRequestText={onRequestText} />
+                      <ProjectStructureEditor roomHints={roomHints.filter(r=>r.project===draft.id)} buildings={draft.buildings} onChange={buildings => updateDraft({ buildings })} onRequestText={onRequestText} />
                     </section>
                   ) : null}
                 </div>
