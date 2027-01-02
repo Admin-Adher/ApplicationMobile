@@ -140,3 +140,19 @@ describe('guest wall faces',()=>{
     expect(guestReturns(n,print)).toBe(n);
   });
 });
+
+describe('projected terrace corners',()=>{
+  for(const zoom of [1,8,32])it('keeps the same inside and outside faces at zoom '+zoom,()=>{
+    const p=(u:number,v:number)=>({x:120-v*zoom,y:40+u*zoom*.6});
+    const deck=[p(0,0),p(.003,30),p(100,30.01),p(100,.01)];
+    const rows=[{a:p(3,1),b:p(96,1),gauge:4*zoom,panels:6,stagger:1}];
+    const sides=terraceReturns(deck,rows,.6)!;
+    expect(sides).toHaveLength(3);
+    expect(sides[0].width/zoom).toBeCloseTo(3);
+    expect(sides[2].width/zoom).toBeCloseTo(4);
+    expect((sides[2].a.y-40)/(.6*zoom)+sides[2].width/(2*zoom)).toBeCloseTo(100);
+    expect((sides[2].a.y-40)/(.6*zoom)-sides[2].width/(2*zoom)).toBeCloseTo(96);
+    expect(terraceReturns([deck[0],p(1,30),deck[2],deck[3]],rows,.6)).toBeUndefined();
+    expect(terraceReturns(deck,[{...rows[0],b:p(96,2)}],.6)).toBeUndefined();
+  });
+});
