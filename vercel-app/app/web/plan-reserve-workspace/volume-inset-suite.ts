@@ -261,6 +261,20 @@ export function insetSuite(sheet:SheetPixels,level:VolumeLevel,gate:(l:WallTrace
         const corner=(u:number,v:number)=>point(x(center)+u*half,y(center)+v*rise);
         return [corner(-1,-1),corner(-1,1),corner(1,1),corner(1,-1)];
       }):level.baths;
+      // A section marker crossing the backing can produce two sheet-
+      // horizontal fragments and one oblique stroke. Reject only the
+      // complete cluster over a verified inset, never a joined return.
+      if(track&&hinge&&access&&sliding){
+        const marks=all.filter(t=>!changes.has(t.l)&&!('widthPct' in t.l)&&
+          t.x>left+8&&t.X<divider.x-6&&t.y> -3&&t.y<rear-4&&t.Y>rear&&t.Y<rear+10&&
+          t.X-t.x>7&&t.X-t.x<42&&t.Y-t.y>7);
+        const flat=marks.filter(t=>Math.abs(t.l.a.y-t.l.b.y)<.01);
+        const stem=marks.find(t=>t.Y-t.y>1.5*(t.X-t.x)&&t.y<2&&t.Y>rear+4);
+        if(marks.length===3&&flat.length===2&&stem&&flat.every(t=>t.x<stem.X&&t.X>stem.x)&&
+          marks.every(t=>!collides(t.l)&&!all.some(k=>!marks.includes(k)&&[k.l.a,k.l.b].some(p=>
+            [t.l.a,t.l.b].some(q=>Math.hypot(x(p)-x(q),y(p)-y(q))<1.5)))))
+          for(const t of marks)changes.set(t.l,[]);
+      }
       const structuralWalls=[...walls.flatMap(l=>changes.get(l)??[l]),...add];
       return {updated:{...level,structuralWalls,
         ...(track?{panelTracks:[...level.panelTracks??[],track],
