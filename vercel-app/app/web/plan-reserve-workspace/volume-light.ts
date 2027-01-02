@@ -512,7 +512,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       }
       plank(.021,.979,.055,.945,.394,.538,edge,oak);
       plank(.012,.988,.029,.971,.535,.59,oak,cap);
-      const n=clamp(Math.round(run/(depth*1.28)),1,4);
+      const n=single?1:clamp(Math.round(run/(depth*1.28)),1,4);
       for(let i=0;i<n;i++){
         const left=(i+.02)/n,right=(i+.98)/n;
         plank(left,right,.034,.966,.585,.711,leather,cloth);
@@ -1384,7 +1384,13 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       const tables=f.tables.map(q=>q.map(screen));
       const deskSeats=f.deskLights?.length?f.chairs.map(q=>q.map(screen)):undefined;
       for(const kind of ['consoles','bayCabinets','benches'] as const)
-        for(const [a,b,c,d] of f[kind]??[])mesh.wardrobe([d,c,b,a].map(screen),kind,tables,false,
+        for(const [a,b,c,d] of f[kind]??[])mesh.wardrobe([d,c,b,a].map(screen),kind,tables,
+          // A printed junction already separates adjacent modules.
+          kind==='benches'&&f.benches.some(([p,q,r,s])=>{
+            const span=(x:Point,y:Point)=>Math.hypot(x.x-y.x,(x.y-y.y)/Math.sin(f.tilt));
+            const close=(x:Point,y:Point)=>span(x,y)<.13*span(d,a);
+            return p!==a&&((close(p,b)&&close(s,c))||(close(q,a)&&close(r,d)));
+          }),
           kind==='consoles'&&f.consoles.some(q=>q[0]!==a&&[q[2],q[3]].some(p=>(p.x===c.x&&p.y===c.y)||(p.x===d.x&&p.y===d.y))),
           kind==='consoles'&&f.deskLights?.some(lamp=>insideRoom(lamp[0],[a,b,c,d]))&&
           f.chairs.some(q=>q.some(t=>insideRoom(t,[a,b,{x:2*c.x-b.x,y:2*c.y-b.y},{x:2*d.x-a.x,y:2*d.y-a.y}]))),
