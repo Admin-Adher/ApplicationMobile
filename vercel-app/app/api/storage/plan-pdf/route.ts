@@ -1,3 +1,4 @@
+import { isDocumentPath } from '../../../../lib/plan-pdf-transport';
 import { checkRateLimit } from '../../../../lib/rateLimit';
 
 export const dynamic = 'force-dynamic';
@@ -24,7 +25,8 @@ function readGrant(req: Request) {
   const origin = 'https://' + account + '.r2.cloudflarestorage.com';
   if (!raw.startsWith(origin + '/') || raw.length > 4096 || /[\s\\#]/.test(raw)) return;
   const url = new URL(raw);
-  if (url.origin !== origin || url.href !== raw || !url.pathname.startsWith('/' + bucket + '/documents/') ||
+  if (url.origin !== origin || url.href !== raw || !url.pathname.startsWith('/' + bucket + '/') ||
+      !isDocumentPath(url.pathname.slice(bucket.length+1)) ||
       !/\.pdf$/i.test(url.pathname) || /%2f|%5c|%00/i.test(url.pathname)) return;
   const q = url.searchParams;
   const date = q.get('X-Amz-Date') ?? '';

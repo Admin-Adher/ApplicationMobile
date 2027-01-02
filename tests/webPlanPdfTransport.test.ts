@@ -37,6 +37,23 @@ describe('private plan transport',()=>{
     expect(planPdfTransport('blob:local')).toBeUndefined();
     expect(planPdfTransport('https://else.invalid/test.pdf')).toBeUndefined();
   });
+  it('relays a signed scoped plan with the same access and range checks', async()=>{
+    const id='00000000-0000-4000-8000-000000000001';
+    const scoped=uri.replace('documents/a%20b.pdf',id+'/document/'+id+'/plan_sample.pdf');
+    expect(planPdfTransport(scoped)?.httpHeaders.Authorization).toBe('PlanPDF '+scoped);
+    send.mockResolvedValueOnce(new Response('%PDF-test',{headers:{'Content-Type':'application/pdf'}}));
+    const r=await GET(req(scoped));
+    expect(r.status).toBe(200);
+    expect(String(send.mock.calls[0][0])).toBe(scoped);
+    expect(r.headers.get('cache-control')).toContain('no-store');
+    for(const bad of [scoped.replace('/document/','/photo/'),scoped.replace(id,'invalid'),
+      scoped.replace('plan_','photo_'),scoped.replace('sample','a%2fb'),scoped.replace('sample','nested/b'),
+      scoped.split('?')[0],scoped.replace('.pdf','.jpg')]){
+      expect(planPdfTransport(bad)).toBeUndefined();
+      expect((await GET(req(bad))).status).toBe(403);
+    }
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   it('streams the exact approved GET without cookies, redirection or upstream headers',async()=>{
     send.mockResolvedValueOnce(new Response('%PDF-test',{headers:{'Content-Type':'application/pdf','Set-Cookie':'untrusted','Cache-Control':'public'}}));
     const r=await GET(req(uri,{cookie:'secret'}));

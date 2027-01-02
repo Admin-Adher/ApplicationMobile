@@ -12,6 +12,7 @@ export type SwitchPlan = {
   source: string;
   type: string;
   count: number;
+  detail?: boolean;
 };
 
 // Older plans only carry the location label. Never join two different, known IDs.
