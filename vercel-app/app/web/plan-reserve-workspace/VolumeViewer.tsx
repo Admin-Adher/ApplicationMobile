@@ -16,6 +16,7 @@ import { useVolumeNavigation } from './use-volume-navigation';
 import { bedsideOutline, initialCamera, orbitCamera, prepareVolumes, projectVolumes, type Camera, type Inspection, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
 import { WorkspaceIcon } from './WorkspaceChrome';
 import {finishes} from './volume-floor-materials';
+import {entryFaces} from './volume-entry-steps';
 import { paintModel } from './volume-light';
 import {bedCamera,bedsideCamera} from './volume-bedside-view';
 import {bedsideRise} from './volume-bedside-mesh';
@@ -116,8 +117,33 @@ function Slab({floor,uid,d}:{floor:ProjectedFloor;uid:string;d:string}) {
   </g>;
 }
 
-function Floor({floor,focus,uid,choose}:{
-  floor:ProjectedFloor; focus?:string; uid:string; choose:(room?:string)=>void;
+// Draw the authorised sheet with the very same basis as the projected walls.
+// Sheet ink does not contribute to fit, slab geometry or hit testing.
+function SheetInk({floor}:{floor:ProjectedFloor}) {
+  const {texture}=floor;
+  if(!texture)return null;
+  return <image data-volume-sheet="full" aria-hidden="true" pointerEvents="none"
+    href={texture.source} width={100} height={100} preserveAspectRatio="none"
+    transform={'matrix('+texture.matrix.join(' ')+')'} opacity={.56} style={{mixBlendMode:'multiply'}} />;
+}
+
+export function VolumeTrace({scene,focus,uid,choose,assembled}:{
+  scene:ProjectedFloor[]; focus?:string; uid:string; choose:(floor:ProjectedFloor,room?:string)=>void; assembled:boolean;
+}) {
+  const active=scene.find(f=>f.active);
+  // In a stack the active sheet belongs behind the entire scene. Drawing
+  // its margins over a neighbouring level would obscure that level's walls.
+  const single=scene.length===1;
+  return <>
+    {!single && active && <SheetInk floor={active}/>}
+    {scene.map(floor=><g key={floor.id} opacity={assembled && !floor.active && active===scene[0] ? .84 : 1}>
+      <Floor floor={floor} single={single} focus={focus} uid={uid} choose={room=>choose(floor,room)} />
+    </g>)}
+  </>;
+}
+
+function Floor({floor,focus,uid,choose,single}:{
+  floor:ProjectedFloor; focus?:string; uid:string; choose:(room?:string)=>void; single:boolean;
 }) {
   const {rooms,walls,rise,active,structural,texture}=floor;
   const clip=useId().replace(/:/g,'')+'-sheet';
@@ -126,7 +152,7 @@ function Floor({floor,focus,uid,choose}:{
   const paint=(ids:string[]):Paint=>!active?'normal':focus && ids.includes(focus)?'focus':'active';
   const floorPoints=rooms.map(room=>room.points.map(p=>pair(p)).join(' '));
   return <g onClick={()=>choose()}>
-    {texture && floor.reference && <g aria-hidden="true" pointerEvents="none">
+    {texture && !active && floor.reference && <g aria-hidden="true" pointerEvents="none">
       <defs><clipPath id={clip+'-grid'} clipPathUnits="userSpaceOnUse">
         <polygon points={floor.reference.map(p=>pair(p)).join(' ')} />
       </clipPath></defs>
@@ -146,7 +172,13 @@ function Floor({floor,focus,uid,choose}:{
       onClick={e=>{ e.stopPropagation(); choose(room.id); }}>
       <title>{room.label}</title>
     </polygon>)}
-    {texture && d && <g pointerEvents="none" aria-hidden="true">
+    {floor.entrySteps?.map((q,i)=><g key={'approach'+i} aria-hidden="true" pointerEvents="none"
+      stroke="#645744" strokeWidth={.85} strokeLinejoin="round">
+      {entryFaces(q,floor.finishUnit,floor.tilt).map(({kind,points},j)=>
+        <polygon key={j} data-entry-face={kind} points={points.map(p=>pair(p)).join(' ')}
+          fill={kind==='tread'?'#f4e4cc':kind==='riser'?'#bca88c':'#a48f75'} fillOpacity={.72}/>)}
+    </g>)}
+    {single ? <SheetInk floor={floor}/> : texture && d && <g pointerEvents="none" aria-hidden="true">
       <defs><clipPath id={clip} clipPathUnits="userSpaceOnUse">
         <path d={d} clipRule="evenodd" fillRule="evenodd"/>
       </clipPath></defs>
@@ -530,14 +562,12 @@ export function VolumeViewer({entryView,cameraOwner,levels,activeId,selectedPinI
                 <circle cx={x} cy={v} r={2.2} />
               </g>;
             })}
-            {scene.map(floor=><g key={floor.id} opacity={assembled && !floor.active && activeId===scene[0].id ? .84 : 1}>
-              {drawing || fallback ? <Floor floor={floor} focus={focus} uid={uid} choose={room=>choose(floor,room)} /> :
-                <g fill="transparent" onClick={()=>choose(floor)}>
+            {drawing || fallback ? <VolumeTrace scene={scene} focus={focus} uid={uid} choose={choose} assembled={assembled}/> :
+              scene.map(floor=><g key={floor.id} fill="transparent" onClick={()=>choose(floor)}>
                   <path fillRule="evenodd" d={floor.footprints.map(r=>'M'+r.map(p=>pair(p)).join('L')+'Z').join('')}/>
                   {floor.rooms.map(room=><polygon key={room.id} points={room.points.map(p=>pair(p)).join(' ')}
                     onClick={e=>{ e.stopPropagation(); choose(floor,room.id); }}><title>{room.label}</title></polygon>)}
-                </g>}
-            </g>)}
+              </g>)}
             {targetPath&&<g pointerEvents="none" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d={targetPath} stroke="#fff" strokeWidth={4} opacity={.8}/>
               <path d={targetPath} stroke="#0059ce" strokeWidth={2} strokeDasharray="5 4"/>
