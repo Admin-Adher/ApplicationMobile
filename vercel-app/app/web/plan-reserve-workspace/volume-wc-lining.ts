@@ -29,7 +29,7 @@ export function wcLinings(sheet:SheetPixels,level:VolumeLevel,gate:(l:WallTrace)
       y:Math.min(y(l.a),y(l.b)),Y:Math.max(y(l.a),y(l.b))});
     const all=[...walls,...add].map(local),cross=all.filter(r=>r.X-r.x<Math.max(1,(r.Y-r.y)*.035));
     const along=all.filter(r=>r.Y-r.y<3);
-    const back=along.find(r=>r.y>=-16&&r.Y<=-4&&r.x< -9&&r.X>9);
+    const back=all.find(r=>r.Y-r.y<Math.max(3,(r.X-r.x)*.018)&&r.y>=-16&&r.Y<=-4&&r.x< -9&&r.X>9);
     if(!back||along.some(r=>r.y> -4&&r.Y<3&&r.x<5&&r.X> -5))continue;
     const ink=(s:number,t:number)=>{
       const i=Math.floor((ox+s*v+t*u)*scale),j=Math.floor((oy-s*u+t*v)*scale);

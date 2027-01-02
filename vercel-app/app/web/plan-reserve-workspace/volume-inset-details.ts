@@ -74,6 +74,18 @@ export function insetDetails(n:VolumeLevel,{local,P,inside,ink,faint,scale}:Fram
     result={...result,doors:n.doors?.map(s=>s===d.s?{...s,a:move(s.a),b:move(s.b)}:s)};
     edits.set(a.s,bar(0,d.l,d.y,2.5));
     edits.set(b.s,bar(end,b.r,d.y,2.5));
+    // The jamb wraps a square pier. The bottom and the inner cheek
+    // are short printed returns, not part of the wardrobe or the door.
+    if(result.posts!==n.posts&&left.r<d.l-1.5&&left.l<5){
+      const x=left.r-1,y=left.t-1.5;
+      if(score(f=>ink(x,d.y+1+f*(y-d.y-1)))>28&&
+        score(f=>ink(left.l+(x-left.l)*f,y))>28&&
+        !upright.some(z=>near(z.x,x,2)&&z.b>d.y&&z.t<y)&&
+        !cross.some(z=>near(z.y,y,2)&&z.r>left.l&&z.l<x)){
+        extra.push({a:P(x,d.y+1.25),b:P(x,y-1),widthPct:2*scale},
+          bar(left.l,left.r,y,2));
+      }
+    }
   }
 
   // Find the inner backing without moving the front. Four leaves
@@ -139,6 +151,15 @@ export function insetDetails(n:VolumeLevel,{local,P,inside,ink,faint,scale}:Fram
         score(f=>ink(shaft.x+3+(wall.r-shaft.x-6)*f,end-1))<22){
         edits.set(wall.s,bar(0,wall.r,wall.y+1,4));
         extra.push(bar(0,shaft.x,(split+end)/2,end-split));
+        // A short landing outside the slab is narrower than its reveal.
+        // Leave the threshold line in place and trim only the wall ends.
+        const first=upright.find(z=>z.x>0&&z.x<3&&near(z.b,side.t)&&z.t<wall.y-10);
+        const last=upright.find(z=>z.x>0&&z.x<3&&near(z.t,side.b)&&z.b>left.b);
+        if(first&&last&&edits.has(a.s)&&near(d.y-side.b,side.t-end,2)&&
+          score(f=>ink(0,end+f*(d.y-end)))>21&&score(f=>ink(3,end+f*(d.y-end)))<10){
+          edits.set(first.s,{...first.s,a:P(first.x,first.t),b:P(first.x,end)});
+          edits.set(last.s,{...last.s,a:P(last.x,d.y-1.25),b:P(last.x,last.b)});
+        }
         const points=tile.points.map(p=>{const z=local(p);return near(z.y,wall.y)?P(z.x,end):p;});
         result={...result,wingFloors:n.wingFloors.map(z=>z===wing?
           {...z,patches:z.patches.map(p=>p===tile?{...p,points}:p)}:z)};

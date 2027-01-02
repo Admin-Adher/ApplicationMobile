@@ -38,6 +38,16 @@ describe('recessed vestibule in a rotated wing',()=>{
     expect(m.swingPairs).toBe(n.swingPairs);
     expect(insetDetails(m,frame)).toEqual(m);
   });
+  it('wraps a solid post only where both short returns are printed',()=>{
+    const n=fixture();
+    const marked=(x:number,y:number)=>ink(x,y)||(x===19&&y>241&&y<258)||(x>=2&&x<=20&&y===257.5);
+    const m=insetDetails(n,{...frame,ink:marked});
+    const returns=m.guestWallView!.filter(s=>s.widthPct===2/16);
+    expect(returns.some(s=>local(s.a).x===19&&local(s.b).y===256.5)).toBe(true);
+    expect(returns.some(s=>local(s.a).y===257.5&&local(s.b).x===20)).toBe(true);
+    expect(m.suiteAccess).toBe(n.suiteAccess);
+    expect(insetDetails(m,{...frame,ink:marked})).toEqual(m);
+  });
   it('uses the printed backing, short edge and stepped floor boundary',()=>{
     const n=fixture(),m=insetDetails(n,frame);
     const [front,back]=m.wardrobes![0].map(local);
