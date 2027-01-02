@@ -59,7 +59,7 @@ function directions(xs:Int16Array,ys:Int16Array,extent:number) {
   return [0,...best.map(p=>p.i)].flatMap(i=>[i,i+90]);
 }
 
-function lines(points:ReturnType<typeof coordinates>,extent:number,degree:number,fine=false) {
+function lines(points:ReturnType<typeof coordinates>,extent:number,degree:number,fine=false,near?:{a:Point;b:Point;degree:number;len:number}[]) {
   const angle=Math.PI*degree/180,c=Math.cos(angle),s=Math.sin(angle);
   // Within a quantized normal, the along-wall coordinate t increases
   // with the row: Δy = sin(angle) Δt + cos(angle) Δnormal, |Δnormal|<1.
@@ -70,10 +70,13 @@ function lines(points:ReturnType<typeof coordinates>,extent:number,degree:number
   const starts=new Int16Array(stride),last=new Int16Array(stride),counts=new Uint16Array(stride);
   const candidates: Run[]=[];
   const minimum=Math.max(14,extent*(fine ? .011 : degree%90 ? .014 : .012));
+  const at=(d:number,n:number)=>({x:d*c-n*s+.5,y:d*s+n*c+.5});
   function finish(bin:number){
     const len=last[bin]-starts[bin];
     if(len>=minimum&&counts[bin]>=.9*len)
       candidates.push({normal:bin-origin,start:starts[bin]-origin,end:last[bin]-origin,score:counts[bin]});
+    else if(near&&near.length<96&&degree%90&&len>extent*.034&&counts[bin]+1>=.9*len)
+      near.push({a:at(starts[bin]-origin,bin-origin),b:at(last[bin]-origin,bin-origin),degree,len});
   }
   for(let i=0;i<xs.length;i++) {
     const bin=origin+nearestBin(ys[i]*c-xs[i]*s);
@@ -96,7 +99,6 @@ function lines(points:ReturnType<typeof coordinates>,extent:number,degree:number
     if(!duplicate)kept.push(candidate);
     if(kept.length>500)return [];
   }
-  const at=(d:number,n:number)=>({x:d*c-n*s+.5,y:d*s+n*c+.5});
   return kept.map(v=>({a:at(v.start,v.normal),b:at(v.end,v.normal),len:length(v),degree}));
 }
 
@@ -238,7 +240,8 @@ function wallRuns(raster:SheetPixels, footprints:Point[][],mask:Uint8Array):Wall
   const local=localDirections(footprints,w,h).filter(d=>dominant.every(a=>Math.abs(a-d)>1));
   // Recover fine diagonal strokes separately. Never let a weak edge
   // displace the long structural lines used to register the other storey.
-  const candidates=dominant.flatMap(d=>lines(points,edge,d)).sort((a,b)=>b.len-a.len);
+  const near:{a:Point;b:Point;degree:number;len:number}[]=[];
+  const candidates=dominant.flatMap(d=>lines(points,edge,d,false,near)).sort((a,b)=>b.len-a.len);
   if(local.length){
     const faint=structuralInk(raster,footprints,mask,true);
     const fine=coordinates(faint,w);
@@ -252,6 +255,18 @@ function wallRuns(raster:SheetPixels, footprints:Point[][],mask:Uint8Array):Wall
     const {a,b,len}=line;
     const t=Math.max(0,Math.min(1,((p.x-a.x)*(b.x-a.x)+(p.y-a.y)*(b.y-a.y))/(len*len)));
     return Math.hypot(p.x-a.x-t*(b.x-a.x),p.y-a.y-t*(b.y-a.y));
+  }
+  // A resampled diagonal can miss the coverage threshold by one pixel.
+  // Only accept it at a measured T junction in the wing's own axes.
+  // Use original runs for support so inferred lines cannot validate each other.
+  if(near.length&&near.length<96&&footprints.length>1){
+    const axes=localDirections(footprints,w,h);
+    const backed=near.filter(l=>axes.includes(l.degree%90)&&
+      candidates.some(k=>k.degree===l.degree&&k.len>=edge*.018&&Math.min(distance(k.a,l),distance(k.b,l))<edge*.003&&Math.max(distance(k.a,l),distance(k.b,l))>edge*.008)&&
+      !candidates.some(k=>k.degree===l.degree&&k.len>=edge*.034&&distance(k.a,l)<edge*.005&&distance(k.b,l)<edge*.005)&&
+      candidates.some(k=>Math.abs(k.degree-l.degree)===90&&k.len>edge*.022&&[k.a,k.b].some(p=>
+        distance(p,l)<=1.5&&Math.min(Math.hypot(p.x-l.a.x,p.y-l.a.y),Math.hypot(p.x-l.b.x,p.y-l.b.y))>l.len*.25)));
+    if(backed.length<=8&&candidates.length+backed.length<=1200)candidates.push(...backed);
   }
   const kept:typeof candidates=[];
   for(const l of candidates) {

@@ -359,13 +359,13 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     if(!cut)lintel(a,b,gauge);
   }
-  function swing(a:Point,b:Point,gauge:number){
+  function swing(a:Point,b:Point,gauge:number,cut=false){
     const dx=b.x-a.x,dy=(b.y-a.y)/sine;
     // Show one closed leaf. Its travel is a floor marking, not an
     // extra door or another solid surface through the passage.
-    const top=levels?.opening??.75;
+    const top=cut?.12:levels?.opening??.75;
     strip(a,b,gauge*.22,levels?top/30:.025,top,timber,timber);
-    lintel(a,b,gauge);
+    if(!cut)lintel(a,b,gauge);
     const tint:RGB=blue?[139,165,203]:[174,164,146];
     for(const sign of [-1,1]){
       let last=b;
@@ -1407,11 +1407,11 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
           mesh.fixture(q.map(screen),kind,kind==='baths'?f.bathTaps[i]:undefined,inset||!!backing,!!backing,inset||builtIn);
         }
       for(const {a,b,panels} of f.panelTracks){
-        if(panels!==1){mesh.track(screen(a),screen(b),gauge*scale,cutaway&&panels===2);continue;}
+        if(panels!==1){mesh.track(screen(a),screen(b),gauge*scale,cutaway);continue;}
         // One closed sliding leaf, with no swing arc or duplicate lintel.
         mesh.singleTrack(screen(a),screen(b),gauge*scale,cutaway);
       }
-      for(const {a,b} of f.swingPairs)mesh.swing(screen(a),screen(b),gauge*scale);
+      for(const {a,b} of f.swingPairs)mesh.swing(screen(a),screen(b),gauge*scale,cutaway);
       // A recessed approach stays passable. Only a confirmed dressing
       // receives a lintel above its two runners.
       for(const {a,b} of f.slidingAccess){
