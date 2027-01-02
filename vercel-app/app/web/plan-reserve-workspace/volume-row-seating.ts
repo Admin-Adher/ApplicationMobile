@@ -55,6 +55,35 @@ export function rowSeating(n:VolumeLevel,{box,span,ink,X,Y,P}:RowSpace,half:numb
     backs.push(next[0]);
     return next;
   });
+  // A balcony divider can be thicker than the room partition on
+  // the same axis. Fit its visible finish only between glass and rail.
+  // Leave the structural trace, both neighbouring bays and doors intact.
+  const sides:NonNullable<VolumeLevel['guestWallView']>=[];
+  const rails=(n.rails??[]).map(span).filter(z=>z.h<.3);
+  function divider(q:Point[],next:Point[],dir:number){
+    const {x,t,b}=box(next),u=X(next[0]);
+    const near=walls.filter(z=>z.w<.3&&z.t<t&&z.b>b&&dir*(z.x-u)>0&&dir*(z.x-u)<14);
+    if(near.length!==1)return;
+    const wall=near[0],edge=wall.x-dir*(wall.s.widthPct?wall.s.widthPct*10:half);
+    const start=glass.find(g=>g.l<x&&g.r>x&&g.y<t&&g.y>t-12)??
+      walls.find(g=>g.h<.3&&g.l<x&&g.r>x&&g.y<t&&g.y>t-12&&
+        glass.some(a=>abs(a.y-g.y)<.5&&min(abs(a.l-g.r),abs(a.r-g.l))<1));
+    const end=rails.find(g=>g.l<x&&g.r>x&&g.y>b&&g.y<b+10);
+    if(!start||!end||wall.t>start.y||wall.b<end.y)return;
+    const from=start.y+half,to=end.y;
+    if(from>=t||to<=b||hits(wall.x,from+3,wall.x,to-1,165)<28)return;
+    const gap=dir*(edge-u);
+    if(gap<3||gap>11)return;
+    for(let i=1;i<gap-1;i++){
+      const face=u+dir*i;
+      if(![face,face+dir].every(a=>hits(a,from+3,a,to-1,155)>=29))continue;
+      const panel=[P(edge,from),P(face,from),P(face,to),P(edge,to)];
+      if(!clear(q,panel))return;
+      const mid=(face+edge)/2;
+      sides.push({a:P(mid,from),b:P(mid,to),widthPct:abs(face-edge)/20});
+      return;
+    }
+  }
   const loungers=n.loungers?.map(q=>{
     if(q.length!==4)return q;
     const {t,b,h,w,x}=box(q),rear=X(q[0]),front=X(q[1]),dir=Math.sign(rear-front);
@@ -71,9 +100,12 @@ export function rowSeating(n:VolumeLevel,{box,span,ink,X,Y,P}:RowSpace,half:numb
       const next=[P(u,b+d),P(front,b+d),P(front,t-d),P(u,t-d)];
       if(walls.some(z=>z.w<.3&&z.t<b+d&&z.b>t-d&&dir*(z.x-u)>=0&&
         dir*(z.x-u)<(z.s.widthPct?z.s.widthPct*10:half)+.4))return q;
-      return clear(q,next)?next:q;
+      if(!clear(q,next))return q;
+      divider(q,next,dir);
+      return next;
     }
     return q;
   });
-  return {...n,sofas,loungers,...(backs.length?{threePanelBacks:backs}:{})};
+  return {...n,sofas,loungers,...(sides.length?{guestWallView:[...n.guestWallView,...sides]}:{}),
+    ...(backs.length?{threePanelBacks:backs}:{})};
 }

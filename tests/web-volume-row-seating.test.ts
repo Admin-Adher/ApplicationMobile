@@ -37,4 +37,16 @@ describe('wall-backed seats and separate bench frames',()=>{
     expect(rowSeating({...level,guestWallView:[line(73,151,73,230)]},space,2).loungers).toEqual([seat]);
     expect(rowSeating(level,{...space,ink:(x,y)=>y!==161.5&&ink(x,y)},2).loungers).toEqual([seat]);
   });
+  it('requires a rail, a backing wall and two solid traces for a divider finish',()=>{
+    const seat=[P(78,198),P(93,198),P(93,165),P(78,165)];
+    const wall=line(65,125,65,215);
+    const level={...base,loungers:[seat],guestWallView:[wall],rails:[line(50,207,180,207)]};
+    const ink=(x:number,y:number)=>x===74.5||y===161.5||y===201.5||x===65||x===72.5||x===71.5;
+    const space={...grid,ink};
+    const fitted=rowSeating({...level,sliders:[line(50,155,180,155)]},space,2);
+    expect(fitted.guestWallView).toEqual([wall,{...line(69.75,157,69.75,207),widthPct:5.5/20}]);
+    expect(rowSeating({...level,sliders:[line(50,155,180,155)],rails:[]},space,2).guestWallView).toEqual([wall]);
+    expect(rowSeating({...level,sliders:[line(50,155,180,155)]},{...space,
+      ink:(x,y)=>x!==71.5&&ink(x,y)},2).guestWallView).toEqual([wall]);
+  });
 });
