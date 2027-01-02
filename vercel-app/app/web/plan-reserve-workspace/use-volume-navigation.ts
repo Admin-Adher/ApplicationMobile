@@ -49,6 +49,14 @@ export function useVolumeNavigation(activeId:string,enabled:boolean,controls:Con
       setCamera(current.current);
     });
   }
+  // Commit a bookmark during layout, before the first visible frame. A queued
+  // navigation gesture takes precedence over a delayed access check.
+  function resume(view:Camera){
+    if(frame.current!==undefined || current.current!==camera)return false;
+    current.current=view;
+    setCamera(view);
+    return true;
+  }
   function cancelChoice(){window.clearTimeout(selection.current);}
   function choose(action:()=>void) {
     if(dragged.current)return;
@@ -155,5 +163,5 @@ export function useVolumeNavigation(activeId:string,enabled:boolean,controls:Con
       move(c=>controls.limit(zoomAt(c,e.shiftKey ? .5 : 2,p)));
     },
   };
-  return {surface,handlers,camera,move,moving,rotating,setRotating,device,setDevice,choose};
+  return {surface,handlers,camera,move,resume,moving,rotating,setRotating,device,setDevice,choose};
 }

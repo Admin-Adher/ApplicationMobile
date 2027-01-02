@@ -2,7 +2,7 @@
 
 import { lazy, Suspense, useMemo, useState, useEffect, type ReactNode, type CSSProperties } from 'react';
 import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
-import type { CameraOwner } from './volume-position';
+import {readCamera, type CameraOwner} from './volume-position';
 import type { SwitchPlan } from './plan-switcher-model';
 import { useVolumeSource } from './useVolumeSource';
 import { hasVolumeGeometry, volumeRoomAt } from './volume-source';
@@ -72,7 +72,13 @@ export function PlanStudio({selection, cameraOwner, mountedPdf, projectId, planI
   selection?:StudioSelection; projectId:string; planId:string; page:number; lang:Lang; url:string;
   locked:boolean; fullscreen:boolean; onPin:(id:string)=>void; children:(overlay:ReactNode)=>ReactNode;
 }) {
-  const [ratio,setRatio]=useState(50);
+  const [divider,setDivider]=useState<{key:string;value:number}>();
+  const owner=cameraOwner?.owner,sheet=cameraOwner?.sheet;
+  const key=JSON.stringify([planId,page,owner,sheet]);
+  const savedRatio=useMemo(()=>owner && sheet && !selection?.pilot ?
+    readCamera({owner,sheet})?.split : undefined,[owner,sheet,selection?.pilot]);
+  const ratio=divider?.key===key?divider.value:savedRatio??50;
+  const setRatio=(value:number)=>setDivider({key,value});
   const [stacked,setStacked]=useState(false);
   const [markers,setMarkers]=useState<boolean>();
   useEffect(()=>{
@@ -154,6 +160,7 @@ export function PlanStudio({selection, cameraOwner, mountedPdf, projectId, planI
           <button type="button" onClick={retry}>{t[6]}</button></div></div> :
           <div className={ui.model}><Suspense fallback={pending}>
             <Viewer key={JSON.stringify([planId,page,companion?.id])}
+              splitRatio={ratio}
               cameraOwner={!provisional && !companion && !selection?.pilot ? cameraOwner : undefined}
               onRecheck={retry} levels={levels} activeId={activeId} selectedPinId={selected?.id} showPins={showPins}
               onPainted={split && !provisional && page===1 ? selection?.timing?.volume : undefined}

@@ -258,6 +258,14 @@ describe('canvas presentation', () => {
     frame();
     expect(done).toHaveBeenCalledOnce();
   });
+  it('waits for the visible SVG when reopening in PDF trace mode',()=>{
+    const {canvas,frame,done}=setup();
+    Object.assign(canvas,{tagName:'svg',width:{},height:{}});
+    frame();
+    expect(done).not.toHaveBeenCalled();
+    frame();
+    expect(done).toHaveBeenCalledOnce();
+  });
   it.each(['replaced', 'hidden', 'unmounted', 'collapsed', 'empty'])('rejects a %s canvas', reason => {
     const { canvas, page, frame, cancel, done } = setup();
     frame();

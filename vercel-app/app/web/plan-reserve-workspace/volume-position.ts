@@ -2,7 +2,8 @@ import type { Camera, ProjectedFloor } from './volume-geometry';
 import { zoomMax, zoomMin, type Device } from './volume-navigation';
 
 export type CameraOwner = {owner:string; sheet:string};
-type Saved = Camera & {span:number};
+type Saved = Camera & {span:number; trace:boolean; split?:number};
+const validSplit=(n:unknown):n is number=>typeof n==='number' && n>=33 && n<=67;
 
 export function modelSpan(f:ProjectedFloor){
   return Math.max(f.edge.right-f.edge.left,f.edge.bottom-f.edge.top+f.rise);
@@ -20,7 +21,8 @@ export function readCamera({owner,sheet}:CameraOwner):Saved|null {
     if(![yaw,elevation,zoom,dx,dy,span].every(Number.isFinite) ||
        Math.abs(yaw)>360 || Math.abs(elevation)>90 || zoom<zoomMin || zoom>zoomMax ||
        span<1 || span>1e6 || Math.max(Math.abs(dx),Math.abs(dy))>span*20)return null;
-    return {yaw,elevation,zoom,dx,dy,span};
+    return {yaw,elevation,zoom,dx,dy,span,trace:value.trace===true,
+      ...(validSplit(value.split)?{split:value.split}:{})};
   } catch {return null;}
 }
 
@@ -44,8 +46,9 @@ export function rememberCamera({owner,sheet}:CameraOwner) {
   }
   window.addEventListener('pagehide',flush);
   return {
-    record({yaw,elevation,zoom,dx,dy}:Camera,span:number){
-      pending=JSON.stringify({sheet,yaw:yaw%360,elevation,zoom,dx,dy,span});
+    record({yaw,elevation,zoom,dx,dy}:Camera,span:number,trace=false,split?:number){
+      pending=JSON.stringify({sheet,yaw:yaw%360,elevation,zoom,dx,dy,span,trace:trace===true,
+        ...(validSplit(split)?{split}:{})});
       if(timer===undefined)timer=window.setTimeout(flush,200);
     },
     close(){window.removeEventListener('pagehide',flush);flush();},

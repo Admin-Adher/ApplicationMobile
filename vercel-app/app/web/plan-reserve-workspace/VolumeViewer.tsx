@@ -31,6 +31,7 @@ export type { VolumeLevel } from './volume-geometry';
 
 type Props = {
   cameraOwner?: CameraOwner;
+  splitRatio?:number;
   entryView?: {yaw:number;elevation:number;portraitYaw:number;portraitElevation:number;cutaway:boolean};
   levels: VolumeLevel[];
   activeId: string;
@@ -263,7 +264,7 @@ function HeightControl({level,choice,change,lang}:{level:VolumeLevel;choice?:Hei
   </details>;
 }
 
-export function VolumeViewer({entryView,cameraOwner,levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true,onRecheck,onPainted,timing}:Props) {
+export function VolumeViewer({entryView,cameraOwner,splitRatio,levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true,onRecheck,onPainted,timing}:Props) {
   const t=copy[lang], labels=volumePins(lang);
   const uid=useId().replace(/:/g,'');
   const paint=useRef<HTMLCanvasElement>(null);
@@ -361,9 +362,11 @@ export function VolumeViewer({entryView,cameraOwner,levels,activeId,selectedPinI
   const purposeNote=sheetPurposeNote(selectedSheet?.purpose,lang);
   const owner=cameraOwner?.owner, sheet=cameraOwner?.sheet;
   const writer=useRef<ReturnType<typeof rememberCamera>|undefined>(undefined);
-  const resumed=useRef(false);
+  const resumed=useRef<{owner:string;sheet:string;width:number;height:number;
+    saved:ReturnType<typeof readCamera>}|undefined>(undefined);
+  const traceChanged=useRef(false);
   const restoredCamera=useRef<Camera|undefined>(undefined);
-  const firstView=useRef(initialCamera);
+  const lastView=useRef({camera:initialCamera,ink:false,split:50 as number|undefined});
   useLayoutEffect(()=>{
     if(!owner || !sheet)return;
     const tracker=rememberCamera({owner,sheet});
@@ -371,28 +374,49 @@ export function VolumeViewer({entryView,cameraOwner,levels,activeId,selectedPinI
     return ()=>{tracker.close();writer.current=undefined;};
   },[owner,sheet]);
   useLayoutEffect(()=>{
-    if(!current || !owner || !sheet || inspection || floors.length!==1)return;
-    if(!resumed.current){
-      resumed.current=true;
-      const saved=camera===initialCamera && readCamera({owner,sheet});
-      if(saved){
+    if(!current || !owner || !sheet || inspection || floors.length!==1 || width<=0 || height<=0)return;
+    const previous=resumed.current;
+    const fresh=!previous || previous.owner!==owner || previous.sheet!==sheet;
+    // Access can settle after a preview, and a restored divider can resize
+    // the viewport. Fit from the original bookmark, never from a previous fit.
+    const refit=!fresh && camera===restoredCamera.current && splitRatio===lastView.current.split &&
+      (previous.width!==width || previous.height!==height);
+    if(fresh || refit){
+      const saved=fresh ? readCamera({owner,sheet}) : previous.saved;
+      resumed.current={owner,sheet,width,height,saved};
+      if(fresh && previous)traceChanged.current=false;
+      const untouched=!!previous || (!traceChanged.current && camera===initialCamera);
+      if(saved && (refit || untouched)){
         const [projected]=projectVolumes(floors,{...saved,yaw:saved.yaw+yawOffset,
           elevation:clamp(saved.elevation+tiltOffset,14,ceiling)},width,height,activeId,calibrated);
         if(projected){
           const fit=fitCamera(saved,modelSpan(projected));
           const bounded=cameraLimits([projected],saved,width,height)(fit);
-          restoredCamera.current=bounded;
-          firstView.current=bounded;
-          move(bounded);
-          return;
+          if(nav.resume(bounded)){
+            const trace=fresh?saved.trace:ink;
+            restoredCamera.current=bounded;
+            lastView.current={camera:bounded,ink:trace,split:splitRatio};
+            if(fresh)setInk(trace);
+            return;
+          }
         }
       }
+      if(fresh && previous && !saved){
+        restoredCamera.current=undefined;
+        traceChanged.current=false;
+        lastView.current={camera:initialCamera,ink:false,split:splitRatio};
+        nav.resume(initialCamera);
+        setInk(false);
+        return;
+      }
     }
-    if(camera!==firstView.current){
-      firstView.current=camera;
-      writer.current?.record(camera,modelSpan(current));
+    const last=lastView.current;
+    if(camera!==last.camera || ink!==last.ink || splitRatio!==last.split){
+      lastView.current={camera,ink,split:splitRatio};
+      writer.current?.record(camera,modelSpan(current),ink,splitRatio);
+      if(camera!==restoredCamera.current || splitRatio!==last.split)restoredCamera.current=undefined;
     }
-  },[owner,sheet,camera,current,inspection,floors,width,height,activeId,calibrated,yawOffset,tiltOffset,ceiling,move]);
+  },[owner,sheet,camera,ink,splitRatio,current,inspection,floors,width,height,activeId,calibrated,yawOffset,tiltOffset,ceiling,nav.resume]);
   const inspect=inspection?.id===activeId&&current?.[inspection.kind][inspection.index]?inspection:undefined;
   const inspectable=(['doors','passages','halls','sideAccess','suiteAccess','slidingAccess','baths','basins','toilets','bidets','sofas','armchairs','serviceSinks','stairs','wardrobes',
     'nightstands','consoles','bayCabinets','benches','beds','sideTables','lowTables','tables','chairs','loungers','coffeeTables','islands','equipment','racks','recycling'] as const);
@@ -448,6 +472,11 @@ export function VolumeViewer({entryView,cameraOwner,levels,activeId,selectedPinI
   const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],bidets:[],basins:[],panelTracks:[],swingPairs:[],insetCounters:[],bathSurrounds:[],caseworkLinings:[],headboardBackings:[],bedsideShelves:[],bathTaps:[],kitchens:[],islands:[],fittings:[],equipment:[],racks:[],recycling:[],serviceSinks:[],serviceCabinets:[],wardrobes:[],nightstands:[],consoles:[],bayCabinets:[],benches:[],serviceCounters:[],beds:[],sofas:[],armchairs:[],lowTables:[],sideTables:[],rugs:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,roofPatches:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
   const canTrace=scene.some(f=>f.texture);
   const drawing=ink && canTrace;
+  // A restored trace has no canvas. Count it only after its SVG is visible.
+  useLayoutEffect(()=>{
+    const svg=nav.surface.current;
+    if(drawing && svg && onPainted)return afterVisiblePaint(svg,onPainted);
+  },[drawing,nav.surface,onPainted,owner,sheet]);
   const previousCamera=useRef(camera);
   const previousSurface=useRef<HTMLCanvasElement|null>(null);
   const recovery=useRef<Camera|undefined>(undefined);
@@ -595,7 +624,7 @@ export function VolumeViewer({entryView,cameraOwner,levels,activeId,selectedPinI
         </svg>
         {selectedSheet?.envelope&&!showInfo&&!inspection&&!drawing&&<VolumeExterior key={activeId} model={selectedSheet.envelope} lang={lang}/>}
         {canTrace && !fallback && <button type="button" className={css.trace} aria-pressed={drawing}
-          onClick={()=>setInk(v=>!v)}>
+          onClick={()=>{traceChanged.current=true;setInk(v=>!v);}}>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
             <path d="m2 8 10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/>
           </svg>{lang==='fr'?'Tracé PDF':lang==='es'?'Trazado PDF':'PDF overlay'}</button>}

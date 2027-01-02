@@ -37,6 +37,47 @@ describe('3D position in the authorized reader',()=>{
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('flushes the trace flag with the exact camera and divider even without a new gesture',()=>{
+    const {host}=environment();
+    const tracker=rememberCamera(scope);
+    const orbit={...camera,dx:-141.625,dy:201.25,yaw:129.125,elevation:27.5,zoom:6.375};
+    tracker.record(orbit,4200,true,44.75);
+    host.dispatchEvent(new Event('pagehide'));
+    const saved=readCamera(scope)!;
+    expect(saved).toMatchObject({trace:true,split:44.75});
+    expect(fitCamera(saved,4200)).toEqual(orbit);
+    expect(readCamera({...scope,sheet:'rev-a.4'})).toBeNull();
+    expect(readCamera({...scope,sheet:'rev-b.3'})).toBeNull();
+    tracker.record(orbit,4200,false,44.75);
+    tracker.close();
+    expect(readCamera(scope)).toMatchObject({...orbit,trace:false,split:44.75});
+  });
+
+  it('preserves older camera bookmarks and ignores malformed optional settings',()=>{
+    const {values}=environment();
+    for(const extra of [{},{trace:'false',split:100},{trace:1,split:'55'}]){
+      values.set(scope.owner+':camera',JSON.stringify({...camera,sheet:scope.sheet,span:800,...extra}));
+      const saved=readCamera(scope)!;
+      expect(saved.trace).toBe(false);
+      expect(saved.split).toBeUndefined();
+      expect(fitCamera(saved,800)).toEqual(camera);
+    }
+  });
+
+  it('remembers the last toggle in a burst without saving a plan or stale session',()=>{
+    const {values}=environment();
+    const writer=rememberCamera(scope);
+    writer.record(camera,1400,true,40);
+    writer.record(camera,1400,false,43);
+    writer.record(camera,1400,true,60);
+    vi.advanceTimersByTime(200);
+    expect(readCamera(scope)).toEqual({...camera,span:1400,trace:true,split:60});
+    writer.record(camera,1400,true,65);
+    forgetLocation(scope.owner);
+    writer.close();
+    expect(values.size).toBe(0);
+  });
+
   it('flushes on reader unmount without recreating a logged-out session',()=>{
     const {values}=environment();
     const tracker=rememberCamera(scope);
