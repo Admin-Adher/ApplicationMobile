@@ -1,3 +1,4 @@
+import {entryPair} from './volume-entry-steps';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import type {VolumeLevel} from './volume-geometry';
 
@@ -157,6 +158,9 @@ export function insetDetails(n:VolumeLevel,{local,P,inside,ink,faint,scale}:Fram
         const last=upright.find(z=>z.x>0&&z.x<3&&near(z.t,side.b)&&z.b>left.b);
         if(first&&last&&edits.has(a.s)&&near(d.y-side.b,side.t-end,2)&&
           score(f=>ink(0,end+f*(d.y-end)))>21&&score(f=>ink(3,end+f*(d.y-end)))<10){
+          const pair=entryPair({P,ink},side.t,side.b);
+          if(pair&&!n.entrySteps?.some(q=>q.length===4&&near(box(q).t,side.t,2)&&near(box(q).r,0)))
+            result={...result,entrySteps:[...n.entrySteps??[],pair]};
           edits.set(first.s,{...first.s,a:P(first.x,first.t),b:P(first.x,end)});
           edits.set(last.s,{...last.s,a:P(last.x,d.y-1.25),b:P(last.x,last.b)});
         }
