@@ -1,3 +1,4 @@
+import {restoreNotches} from './volume-ink-evidence';
 import {serviceEquipment} from './volume-service-equipment';
 import { insideRoom } from './volume-geometry';
 import { finePartitions, type FineDetail } from './volume-fine-walls';
@@ -759,7 +760,14 @@ function floorFromDrawing(raster:SheetPixels | undefined,analysis:PlanAnalysis,r
     for(let i=0;i<used;i+=2)for(let k=queue[i];k<queue[i+1];k++)if(support[k]===2)count++;
     if (border || count<Math.max(8,size*.1)) paintRuns(used,0);
   });
-  const rings=boundaries(slab,w,h);
+  let rings=boundaries(slab,w,h);
+  if(oblique&&rings.length){
+    const candidate=slab.slice();
+    if(restoreNotches(raster,candidate,rings)){
+      const revised=boundaries(candidate,w,h);
+      if(revised.length===rings.length){rings=revised;slab.set(candidate);}
+    }
+  }
   // If the extra contour exceeds the topology budget, retry once without
   // these optional bays. A failed repair must never remove the original floor.
   if(!rings.length&&pairs.length)return floorFromDrawing(raster,analysis,rooms,bays,detail,false);

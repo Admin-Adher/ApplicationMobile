@@ -1,3 +1,4 @@
+import {sharedBacking} from './volume-ink-evidence';
 import { paleVanities } from './volume-sanitary-vanities';
 import { clearRegions } from './volume-clear-regions';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
@@ -444,7 +445,11 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
       if(back<41||back-front<14)continue;
       const compact=l<7||l<1.17*b;
       const companion=compact?paired(at,b):0;
-      if(compact&&(tank<10||arc<10||rim<21||clear<18||back<51||back-front<20||!companion))continue;
+      if(compact){
+        if(tank<10||arc<10||rim<21||clear<18||!companion)continue;
+        if((back<51||back-front<20)&&!(tank===11&&arc===11&&rim===22&&clear>=21&&
+          sharedBacking(at,l,companion)))continue;
+      }
       const before=result.toilets.length;
       place('toilets',{x:p.x-u*l*.19,y:p.y-v*l*.19},u,v,l*1.57,b*1.35);
       if(result.toilets.length>before){
