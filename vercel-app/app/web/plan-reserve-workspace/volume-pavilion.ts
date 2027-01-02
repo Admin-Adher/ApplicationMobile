@@ -1,3 +1,4 @@
+import {fitArrival,fitPier} from './volume-raster-anchors';
 import {insetDetails} from './volume-inset-details';
 import {guestReturns} from './volume-guest-returns';
 import {stairBay} from './volume-stair-bay';
@@ -188,6 +189,15 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
       }
     }
     const piers=suitePiers(sheet,outline,scale,local,h,inside);
+    if(suite&&back&&transverse){
+      for(const [i,post] of piers.entries()){
+        const p=box([post.a,post.b]);
+        // Limit the correction to the corner support beside the end return.
+        const end=h-16;
+        if(p.x>0&&p.x<back&&p.y>transverse.k&&p.y<end&&end-p.y<2*p.w)
+          piers[i]=fitPier(sheet,post);
+      }
+    }
     if(suite&&piers.length){
       // A paired cross-line above a service pier bounds the wet recess.
       for(const post of piers){
@@ -391,7 +401,7 @@ export function pavilionRooms(sheet:SheetPixels,n:VolumeLevel):VolumeLevel{
       const skip=Math.ceil((3-a.t)*run.steps/dy),f=skip/run.steps;
       if(f>.3)return;
       const move=(p:Point,d:Point)=>({x:p.x+(d.x-p.x)*f,y:p.y+(d.y-p.y)*f});
-      stairs[i]=[move(p,u),move(r,t),t,u];
+      stairs[i]=fitArrival(sheet,[move(p,u),move(r,t),t,u],run.steps-skip);
       runs![i]={...run,steps:run.steps-skip};
     });
   }
