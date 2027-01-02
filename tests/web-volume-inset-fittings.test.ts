@@ -1,5 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import type {VolumeLevel} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
+import {fitSofaBack} from '../vercel-app/app/web/plan-reserve-workspace/volume-sofa-backing';
 import {insetFittings} from '../vercel-app/app/web/plan-reserve-workspace/volume-inset-fittings';
 
 const P=(x:number,y:number)=>({x:55-y/16,y:8+x/16});
@@ -90,19 +91,48 @@ describe('Recessed fittings on rotated sheets',()=>{
       Math.abs(y-195)<.6||Math.abs(y-245)<.6||
       (x>134&&[212.5,227.5].some(t=>Math.abs(y-t)<.6));
     const f={...frame,ink:print,faint:print};
-    const m=insetFittings(n,f);
+    const m=fitSofaBack(n,f);
     const fitted=m.sofas![0];
     expect(fitted[0]).toEqual(P(147,245));
     expect(fitted[1]).toEqual(P(147,195));
     expect(fitted.slice(2)).toEqual(couch.slice(2));
     expect(m.threePanelBacks).toEqual([fitted[0]]);
     expect(m.guestWallView).toBe(n.guestWallView);
-    expect(insetFittings(m,f)).toEqual(m);
+    expect(fitSofaBack(m,f)).toEqual(m);
     for(const other of [{...n,doors:[line(149,196,149,218)]},{...n,sofas:[couch,couch]},
       {...n,sofas:[couch.slice().reverse()]},{...n,printScale:undefined}]){
-      expect(insetFittings(other,f).sofas).toBe(other.sofas);
+      expect(fitSofaBack(other,f).sofas).toBe(other.sofas);
     }
     const broken=(x:number,y:number)=>Math.abs(y-212.5)>2&&print(x,y);
-    expect(insetFittings(n,{...f,ink:broken,faint:broken}).sofas).toBe(n.sofas);
+    expect(fitSofaBack(n,{...f,ink:broken,faint:broken}).sofas).toBe(n.sofas);
+  });
+  it('uses the room-facing edge of a partition on either side without a rug or a bedside',()=>{
+    for(const mirror of [false,true]){
+      const x=(u:number)=>mirror?200-u:u;
+      const sofa=rect(x(81),60,x(117),120);
+      const wall={...line(x(123),48,x(123),160),widthPct:4/16};
+      const n:VolumeLevel={...empty,printScale:50,sofas:[sofa],guestWallView:[wall]};
+      const ink=(u:number,v:number)=>Math.abs(x(u)-121)<.7||Math.abs(x(u)-80)<.7||
+        Math.abs(v-60)<.7||Math.abs(v-120)<.7||x(u)>107&&[81,99].some(k=>Math.abs(k-v)<.7);
+      const f={...frame,ink,faint:ink};
+      const m=fitSofaBack(n,f);
+      const expected=mirror?[P(x(121),60),P(x(121),120),sofa[2],sofa[3]]:
+        [P(x(121),120),P(x(121),60),sofa[3],sofa[2]];
+      expect(m.sofas![0]).toEqual(expected);
+      expect(m.threePanelBacks).toEqual([expected[0]]);
+      const reversed={...n,sofas:[[sofa[1],sofa[0],sofa[3],sofa[2]]]};
+      expect(fitSofaBack(reversed,f).sofas).toEqual(m.sofas);
+      expect(fitSofaBack(m,f)).toBe(m);
+      const obstacle=rect(x(118),74,x(120),98);
+      for(const other of [{...n,consoles:[obstacle]},{...n,wardrobes:[obstacle]},
+        {...n,sliders:[line(x(123),90,x(123),143)]},
+        {...n,guestWallView:[wall,line(x(124),40,x(124),130)]},
+        {...n,guestWallView:[line(x(123),48,x(123),99)]}]){
+        expect(fitSofaBack(other,f)).toBe(other);
+      }
+      for(const solid of [true,false]){
+        expect(fitSofaBack(n,{...frame,ink:()=>solid,faint:()=>solid})).toBe(n);
+      }
+    }
   });
 });
