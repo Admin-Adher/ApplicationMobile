@@ -212,9 +212,9 @@ export type PlanTiming = ReturnType<typeof startPlanTiming>;
 
 // A completed drawing task can still be waiting for the browser to paint.
 // Wait one full visible frame and discard draws superseded in the meantime.
-export function afterVisiblePaint(canvas: HTMLCanvasElement, done: () => void) {
+export function afterVisiblePaint(canvas: HTMLCanvasElement | SVGSVGElement, done: () => void) {
   const visible = () => !document.hidden && canvas.isConnected &&
-    canvas.width > 0 && canvas.height > 0 && canvas.clientWidth > 0 && canvas.clientHeight > 0;
+    (canvas.tagName==='svg' || (Number(canvas.width) > 0 && Number(canvas.height) > 0)) && canvas.clientWidth > 0 && canvas.clientHeight > 0;
   let frame = requestAnimationFrame(() => {
     if (visible()) frame = requestAnimationFrame(() => { if (visible()) done(); });
   });
