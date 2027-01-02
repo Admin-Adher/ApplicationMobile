@@ -102,7 +102,8 @@ import {
 import { pdfCenter, pdfSheetId, readPdfPosition, trackPdfPosition } from './plan-reserve-workspace/pdf-position';
 import { beginPlanStartup, warmRestoredReader, type PlanStartup } from './plan-reserve-workspace/plan-startup';
 import { PlanStudio, type StudioSelection } from './plan-reserve-workspace/PlanStudio';
-import { sheetCatalog, sheetCaption, openedSheetKind } from './plan-reserve-workspace/sheet-catalog';
+import { sheetCatalog, sheetCaption, openedSheetKind, defaultSheet, overviewFor, roomHintsFor, zoneSuggestions, zoneKey } from './plan-reserve-workspace/sheet-catalog';
+import { PlanLevelMenu } from './plan-reserve-workspace/PlanLevelMenu';
 import { companionSheets, type StudioMode } from './plan-reserve-workspace/studio-model';
 import studioUi from './plan-reserve-workspace/PlanStudio.module.css';
 import { foregroundRead } from '../../lib/plan-read-priority';
@@ -1337,6 +1338,22 @@ function getLevelNameById(project: any, buildingId?: string | null, levelId?: st
   if (!buildingId || !levelId) return '';
   const building = projectBuildings(project).find((item: any) => item.id === buildingId);
   return (building?.levels ?? []).find((level: any) => level.id === levelId)?.name ?? '';
+}
+
+function planReaderIndex(plans:any[],projects:any[]) {
+  return sheetCatalog(plans.filter((p:any) => !p.replaced_by_plan_id && !p.deleted_at && !p.file_deleted_at && p.is_latest_revision !== false)
+    .map((p:any) => {
+      const project = String(getChantierId(p));
+      const source = String(p.uri ?? p.url ?? '');
+      return {...getPlanDisplayLocation(p, projects.find((q:any) => String(q.id) === project)),
+        project, id:String(p.id), source, name:String(p.name ?? ''),
+        filename:String(p.file_name ?? p.original_filename ?? ''),
+        type:isPdfPlan(p,source) ? 'pdf' : 'other'};
+    }));
+}
+
+function projectRooms(plans:any[],projects:any[]) {
+  return roomHintsFor(plans.map(p=>({id:String(p.id),project:String(getChantierId(p))})),planReaderIndex(plans,projects));
 }
 
 function getPlanDisplayLocation(plan: any, project?: any | null) {
@@ -4234,7 +4251,8 @@ function BuildTrackWebWorkspace() {
     const matchedLevel = incidentLevel && matchedBuilding && Array.isArray(matchedBuilding.levels)
       ? matchedBuilding.levels.find((level: any) => sameName(level.name, incidentLevel)) : null;
     const selectedPlan = prefillPlan ?? data.sitePlans.find(plan => plan.id === baseDraft.planId);
-    const planLocation = selectedPlan ? getPlanDisplayLocation(selectedPlan, project) : null;
+    const planLocation = selectedPlan ? (!prefill?.visit && !baseDraft.visiteId ?
+      planReaderIndex(data.sitePlans,data.chantiers).get(String(selectedPlan.id)) : undefined) ?? getPlanDisplayLocation(selectedPlan, project) : null;
     const visitCompanyNames = getVisitCompanyIds(prefill?.visit)
       .map(companyId => data.companies.find(company => company.id === companyId)?.name)
       .filter((name): name is string => !!name);
@@ -6914,6 +6932,7 @@ function BuildTrackWebWorkspace() {
     };
   }, [fieldData.reserves, fieldData.photos, data.deletedReserves, data.companies, selectedProjectId, profile, canViewReserveTrash]);
 
+  const roomHints = useMemo(() => projectRooms(fieldData.sitePlans,fieldData.chantiers),[fieldData.sitePlans,fieldData.chantiers]);
   const scopedPlans = useMemo(() => fieldData.sitePlans.filter((item: any) =>
     selectedProjectId === 'all' || item.chantier_id === selectedProjectId || item.chantierId === selectedProjectId
   ), [fieldData.sitePlans, selectedProjectId]);
@@ -7817,6 +7836,7 @@ function BuildTrackWebWorkspace() {
             {activeTab === 'chantiers' && (
               <ChantiersWorkspace
                 projects={fieldData.chantiers}
+                roomHints={roomHints}
                 companies={data.companies}
                 selectedProjectId={selectedProjectId}
                 setSelectedProjectId={setSelectedProjectId}
@@ -11491,22 +11511,14 @@ function PlansView({
   // Keep the source objects for editing, pins, access checks and reports.
   // Only the navigator and its level selector consume the display catalog.
   const readerCatalog = useMemo(() => {
-    const sheets = sheetCatalog(plans.filter((p:any) => !p.deleted_at && !p.file_deleted_at && p.is_latest_revision !== false)
-      .map((p:any) => {
-        const project = String(getChantierId(p));
-        const source = String(p.uri ?? p.url ?? '');
-        return {...getPlanDisplayLocation(p, projects.find((q:any) => String(q.id) === project)),
-          project, id:String(p.id), source, name:String(p.name ?? ''),
-          filename:String(p.file_name ?? p.original_filename ?? ''),
-          type:isPdfPlan(p,source) ? 'pdf' : 'other'};
-      }));
+    const sheets = planReaderIndex(plans,projects);
     const rows = plans.map((p:any) => {
       const view = sheets.get(String(p.id));
       if (!view) return p;
       const caption = sheetCaption(view.kind,lang);
       return {...p,building:view.building,building_name:view.building,building_id:view.buildingId,
         level:view.level,level_name:view.level,level_id:view.levelId,
-        readerDetail:view.detail,readerCaption:caption,readerAlias:getPlanBuildingName(p)};
+        readerDetail:view.detail,readerKind:view.kind,readerRoom:view.room,readerCaption:caption,readerAlias:getPlanBuildingName(p)};
     });
     const display = new Map<string,any>(rows.map((p:any) => [String(p.id),p] as const));
     return {sheets,rows,display};
@@ -11738,7 +11750,8 @@ function PlansView({
   }
 
   function openPlanModal(mode: 'create' | 'edit' | 'revision', plan?: any) {
-    setPlanDraft(makePlanDraft(mode, plan ?? selectedPlan));
+    const source=plan ?? selectedPlan;
+    setPlanDraft(makePlanDraft(mode,mode==='create' && source ? readerCatalog.display.get(String(source.id)) ?? source : source));
     setPlanFile(null);
     setMigrateRevisionReserves(true);
     setPlanModalMode(mode);
@@ -11862,6 +11875,7 @@ function PlansView({
         const source = String(plan.uri ?? plan.url ?? '').trim();
         return {
           ...location, id: String(plan.id), project: String(getChantierId(plan)),
+          kind: sheet?.kind, caption:sheet ? sheetCaption(sheet.kind,lang) : '',
           building: location.building === 'Sans bâtiment' ? '' : location.building,
           name: [sheet?.detail ? sheetCaption(openedSheetKind(sheet.kind,plan.id === selectedPlan?.id ? selectedPlanResolvedUri : ''),lang) : '',String(plan.name ?? '')].filter(Boolean).join(' · '),
           revision: String(plan.revision_code ?? plan.revisionCode ?? ''),
@@ -12055,8 +12069,9 @@ function PlansView({
       return next;
     });
     const sourcePlans = group.displayPlans?.length ? group.displayPlans : group.plans;
-    if (!sourcePlans.some(plan => plan.id === selectedPlan?.id) && sourcePlans[0]) {
-      openPlanFromNavigator(String(sourcePlans[0].id));
+    const preferred = defaultSheet(sourcePlans);
+    if (!sourcePlans.some(plan => plan.id === selectedPlan?.id) && preferred) {
+      openPlanFromNavigator(String(preferred.id));
     }
   };
   const openReserveFromPin = (reserveId: string) => {
@@ -12243,6 +12258,26 @@ function PlansView({
     });
   }, [resumeKey, selectedPlan, selectedPlanMedia.status, planWorkspace.showDetail, studioMode, libraryCollapsed,
     panelPreference, openLinkedPlan, placementReserve]);
+  const selectReaderPlan = (id:string,split?:boolean) => {
+    const plan = plans.find((item: any) => String(item.id) === id);
+    if (!plan || getChantierId(plan) !== getChantierId(selectedPlan)) return;
+    // Only the explicit side-by-side action opens both readers.
+    // The server binds a shared grant to this precise upload and revision.
+    const choice=split ? switchPlans.find((p: {id:string})=>p.id===id) : undefined;
+    setLaunch(authUserId && choice?.source && !compactStudio &&
+      plan.file_type==='pdf' && !plan.deleted_at && !plan.file_deleted_at &&
+      !plan.replaced_by_plan_id && plan.is_latest_revision!==false
+      ? startVolumeRead({userId:authUserId,projectId:getChantierId(plan),planId:id,lang,
+        revision:choice.source,version:choice.version,page:1},{size:plan.size,syncing}) : undefined);
+    const key = displayKey(plan);
+    setSelectedBuildingKey(key);
+    rememberBuildingGroup(key);
+    if (isCompactPlanView) setCompactExpandedBuildingKey(key);
+    if (buildingQuery) setBuildingQuery('');
+    if (hasBuildingFamilyFilter && planLibrary.familyOf.get(key) !== activeFamilyKey) setActiveFamilyKey('all');
+    openPlanFromNavigator(id);
+  };
+  const overview=overviewFor(activeSheet,switchPlans);
   const studioSelection: StudioSelection | undefined = selectedPlan?.file_type === 'pdf'
     && selectedPlanResolvedUri && selectedPlanMedia.status === 'ready' && authUserId
     && !selectedPlan.deleted_at && !selectedPlan.file_deleted_at && selectedPlan.is_latest_revision !== false
@@ -12254,6 +12289,8 @@ function PlansView({
       version: selectedPlan.uploaded_at ? JSON.stringify([selectedPlan.uploaded_at, selectedPlan.revision_number]) : undefined,
       level: activeSheet?.level || selectedPlan.name, building: activeSheet?.buildingId,
       choices: companionSheets(activeSheet, switchPlans),
+      openOverview: overview && !activePlacementPreview && !planModalMode && !progressOpen && !compactStudio
+        ? () => selectReaderPlan(overview.id,true) : undefined,
       pins: studioPins, pilot: false, footer: splitFooter,
     } : undefined;
 
@@ -12511,7 +12548,7 @@ function PlansView({
                     <strong>{group.name}</strong>
                     <small>
                       {group.plans.length} plans
-                      {group.levels.length ? ` · ${group.levels.slice(0, 3).join(', ')}${group.levels.length > 3 ? '…' : ''}` : ''}
+                      {group.levels.length > 1 ? ` · ${group.levels.length} ${lang==='en'?'levels':lang==='es'?'niveles':'niveaux'}` : group.levels.length ? ` · ${group.levels[0]}` : ''}
                     </small>
                   </div>
                   <em>{detailsPending ? '…' : group.reserveCount}</em>
@@ -12525,7 +12562,11 @@ function PlansView({
                     role="region"
                     aria-labelledby={`${plansRegionId}-trigger`}
                   >
-                    {group.displayPlans.map((plan: any) => {
+                    <PlanLevelMenu plans={group.displayPlans} lang={lang} selectedId={selectedPlan?.id} search={hasBuildingSearch} render={(plan: any,nested) => {
+                      const title=nested && plan.readerRoom ? (lang==='en'?'Room ':lang==='es'?'Habitación ':'Chambre ')+plan.readerRoom :
+                        nested && plan.readerCaption ? plan.readerCaption : plan.name;
+                      const subtitle=nested ? [title!==plan.name&&!plan.readerRoom ? plan.name : plan.readerRoom&&plan.readerKind!=='room'?plan.readerCaption:'',plan.revision_code] :
+                        [getPlanLevelName(plan),plan.readerCaption,plan.revision_code];
                       const planReserveCount = reserveCountByPlanId.get(plan.id) ?? 0;
                       return (
                         <button
@@ -12542,13 +12583,13 @@ function PlansView({
                         >
                           <span><WorkspaceIcon name="document" size={18} /></span>
                           <div>
-                            <strong>{plan.name}</strong>
-                            <small>{[getPlanLevelName(plan), plan.readerCaption, plan.revision_code].filter(Boolean).join(' · ') || 'Plan'}</small>
+                            <strong title={plan.name}>{title}</strong>
+                            {subtitle.some(Boolean)&&<small title={plan.name}>{subtitle.filter(Boolean).join(' · ')}</small>}
                           </div>
                           <em>{detailsPending ? '…' : planReserveCount}</em>
                         </button>
                       );
-                    })}
+                    }} />
                   </div>
                 )}
               </article>
@@ -12593,25 +12634,7 @@ function PlansView({
                 issuesPending={detailsPending}
                 disabled={Boolean(activePlacementPreview || planModalMode || progressOpen)}
                 allowSplit={!!authUserId && !compactStudio}
-                onSelect={(id,split) => {
-                  const plan = plans.find((item: any) => String(item.id) === id);
-                  if (!plan || getChantierId(plan) !== getChantierId(selectedPlan)) return;
-                  // Only the explicit side-by-side action opens both readers.
-                  // The server binds a shared grant to this precise upload and revision.
-                  const choice=split ? switchPlans.find((p: {id:string})=>p.id===id) : undefined;
-                  setLaunch(authUserId && choice?.source && !compactStudio &&
-                    plan.file_type==='pdf' && !plan.deleted_at && !plan.file_deleted_at &&
-                    !plan.replaced_by_plan_id && plan.is_latest_revision!==false
-                    ? startVolumeRead({userId:authUserId,projectId:getChantierId(plan),planId:id,lang,
-                      revision:choice.source,version:choice.version,page:1},{size:plan.size,syncing}) : undefined);
-                  const key = displayKey(plan);
-                  setSelectedBuildingKey(key);
-                  rememberBuildingGroup(key);
-                  if (isCompactPlanView) setCompactExpandedBuildingKey(key);
-                  if (buildingQuery) setBuildingQuery('');
-                  if (hasBuildingFamilyFilter && planLibrary.familyOf.get(key) !== activeFamilyKey) setActiveFamilyKey('all');
-                  openPlanFromNavigator(id);
-                }} />
+                onSelect={selectReaderPlan} />
               <div className={styles.planHeaderActions} data-prw-plan-actions>
                 {planCanCreate && inspectionOrganizationId && authUserId && selectedPlanResolvedUri
                   && ['pdf','image'].includes(selectedPlan.file_type) && selectedPlan.is_latest_revision !== false && (
@@ -16873,8 +16896,16 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
     : [];
   const selectedLot = lots.find(lot => lot.id === draft.lotId) ?? null;
   const selectedPlan = plans.find(plan => plan.id === draft.planId) ?? null;
+  const reserveCatalog=useMemo(()=>planReaderIndex(data.sitePlans,data.chantiers),[data.sitePlans,data.chantiers]);
+  const reserveLocation=(plan:any)=>(mode==='create'&&!visitLocations.length?reserveCatalog.get(String(plan.id)):undefined)??getPlanDisplayLocation(plan,project);
+  const zoneLevel=levelOptions.find((l:any)=>l.id===draft.levelId);
+  const zoneNames:string[]=(zoneLevel?.zones??[]).map((z:any)=>String(z.name??'').trim()).filter(Boolean);
+  const selectedRoom=reserveCatalog.get(String(draft.planId))?.room;
+  const roomOptions=zoneSuggestions(roomHintsFor(plans.map(p=>({id:String(p.id),project:projectId})),reserveCatalog),
+    selectedBuilding?.id??'',zoneLevel?.id??'',zoneLevel?.zones??[],selectedRoom);
+  const suggestedZone=selectedRoom ? zoneNames.find(n=>zoneKey(n)===selectedRoom)??roomOptions[0] : undefined;
   const filteredPlans = plans.filter(plan => {
-    const location = getPlanDisplayLocation(plan, project);
+    const location = reserveLocation(plan);
     if (visitLocations.length > 0 && location.building) {
       const inScope = (location.buildingId && visitScopedBuildingIds.has(location.buildingId)) || visitScopedBuildingNames.has(location.building);
       if (!inScope) return false;
@@ -16988,7 +17019,7 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
 
   function applyPlan(planId: string) {
     const plan = plans.find(item => item.id === planId);
-    const location = plan ? getPlanDisplayLocation(plan, project) : null;
+    const location = plan ? reserveLocation(plan) : null;
     setDraft(prev => ({
       ...prev,
       planId,
@@ -17282,14 +17313,16 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
               )}
               <label>
                 Zone
-                <input value={draft.zone} onChange={event => setDraft(prev => ({ ...prev, zone: event.target.value }))} placeholder="Ex: couloir, local, façade..." />
+                <input list={formId+'-zones'} value={draft.zone} onChange={event => setDraft(prev => ({ ...prev, zone: event.target.value }))} placeholder="Ex: couloir, local, façade..." />
+                <datalist id={formId+'-zones'}>{[...zoneNames,...roomOptions].map(name=><option key={name} value={name}/>)}</datalist>
               </label>
+              {suggestedZone && !draft.zone && <button type="button" onClick={()=>setDraft(prev=>({...prev,zone:suggestedZone}))}>Utiliser la zone {suggestedZone}</button>}
               <label>
                 Plan associé
                 <select value={draft.planId} onChange={event => applyPlan(event.target.value)}>
                   <option value="">Aucun plan</option>
                   {filteredPlans.map(plan => {
-                    const location = getPlanDisplayLocation(plan, project);
+                    const location = reserveLocation(plan);
                     return (
                       <option key={plan.id} value={plan.id}>
                         {plan.name}{location.building ? ` · ${location.building}${location.level ? ` / ${location.level}` : ''}` : ''}

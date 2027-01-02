@@ -1,0 +1,17 @@
+.tree,.rows{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;min-width:0}
+.branch,.nested{min-width:0;overflow:hidden;border:1px solid #dce5f1;border-radius:10px;background:#fff}
+.tree summary{display:flex;align-items:center;gap:8px;cursor:pointer;min-height:44px;padding:8px 11px;font-size:14px;font-weight:700;color:#203856;list-style:none}
+.tree summary::-webkit-details-marker{display:none}
+.tree summary:before{content:"";width:6px;height:6px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(-45deg);margin-right:3px}
+.tree details[open]>summary:before{transform:rotate(45deg) translateY(-2px)}
+.tree summary span{flex:1;overflow-wrap:anywhere}
+.tree summary small{background:#edf2f8;padding:2px 8px;border-radius:15px;font-size:12px}
+.tree summary:hover,.tree [data-current=true]>summary{background:#eaf2fe;color:#003d87}
+.tree summary:focus-visible{outline:2px solid #2164bc;outline-offset:-3px}
+.branch>.rows{border-top:1px solid #e6ecf5;padding:6px}
+.nested>summary{font-size:13px;background:#f6f9fd}
+.nested>.rows{padding:4px}
+.caption{padding:5px 8px 2px;color:#51627a;font-size:12px}
+.tree .rows button[data-prw-plan-row]{padding:8px;gap:7px;min-width:0}
+.tree .rows button[data-prw-plan-row] strong{white-space:normal;overflow-wrap:anywhere;line-height:1.28}
+.tree .rows button[data-prw-plan-row] small{font-size:11px}

@@ -3,6 +3,7 @@
 import { lazy, Suspense, useMemo, useState, useEffect, type ReactNode, type CSSProperties } from 'react';
 import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
 import {readCamera, type CameraOwner} from './volume-position';
+import { groupSheetLevels } from './sheet-catalog';
 import type { SwitchPlan } from './plan-switcher-model';
 import { useVolumeSource } from './useVolumeSource';
 import { hasVolumeGeometry, volumeRoomAt } from './volume-source';
@@ -31,7 +32,8 @@ export type StudioSelection = {
   version?:string;
   level:string;
   building?:string;
-  choices:(SwitchPlan & {version?:string})[];
+  openOverview?:()=>void;
+  choices:(SwitchPlan & {version?:string;caption?:string})[];
   pins:PlanPin[];
   pilot:boolean;
   compact:boolean;
@@ -136,10 +138,16 @@ export function PlanStudio({selection, cameraOwner, mountedPdf, projectId, planI
             aria-pressed={mode===value} title={locked && index>0 ? t[10] : t[index+1]}
             onClick={()=>selection.change(value)}><ModeIcon mode={value}/>{t[index+1]}</button>)}
       </div>
+      {page===1 && selection.openOverview && !locked && <button className={ui.markers} type="button" onClick={selection.openOverview}
+        title={lang==='en'?'Open the general drawing and its own pins':lang==='es'?'Abrir el plano general con sus incidencias':'Ouvrir le plan d’ensemble avec ses propres réserves'}>
+        {lang==='en'?'General plan + 3D':lang==='es'?'Plano general + 3D':'Plan d’ensemble + 3D'}
+      </button>}
       {spatial && page===1 && selection.choices.length>0 && <select aria-label={t[8]} value={companion?.id ?? ''}
         onChange={event=>{setFloor(planId);setCompare(event.currentTarget.value);}}>
         <option value="">{t[8]}</option>
-        {selection.choices.map(sheet=><option key={sheet.id} value={sheet.id}>{sheet.level} · {sheet.name}</option>)}
+        {groupSheetLevels(selection.choices).map(group=><optgroup key={group.key} label={group.label}>
+          {group.general.map(sheet=><option key={sheet.id} value={sheet.id}>{group.label} · {sheet.caption ? sheet.caption+' · ' : ''}{sheet.name}</option>)}
+        </optgroup>)}
       </select>}
       {spatial && pins.length>0 && <button className={ui.markers} type="button" aria-pressed={showPins}
         title={showPins?pinText.hide:pinText.show}
